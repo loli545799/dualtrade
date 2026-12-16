@@ -57,6 +57,10 @@ add_test(NAME hot_paths_offline COMMAND hot_paths)
 add_test(NAME adapters_offline COMMAND adapters)
 set_tests_properties(adapters_offline PROPERTIES TIMEOUT 15)
 add_test(NAME burst_offline COMMAND burst_bench --check)
+add_test(NAME captured_spot_offline COMMAND burst_bench --levels okx-spot
+         ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/BTC-USDT.tsv --check)
+add_test(NAME captured_swap_offline COMMAND burst_bench --levels okx-swap
+         ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/BTC-USDT-SWAP.tsv --check)
 add_test(NAME ws_allocations_offline COMMAND ws_bench --check)
 add_test(NAME allocations_offline COMMAND allocations)
 add_test(NAME model_offline COMMAND model)

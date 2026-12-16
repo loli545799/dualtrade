@@ -1,6 +1,7 @@
 // One source for two versions of the core. No exchange or network dependencies.
 #include "dualtrade/matching.hpp"
 #include "count_allocations.hpp"
+#include <fstream>
 #include <random>
 
 namespace {
@@ -28,25 +29,49 @@ struct Sample {
     }
 };
 
-void depth(bool json, unsigned n) {
-    Market m(Venue::okx_spot);
+void depth(bool json, unsigned n,Venue venue=Venue::okx_spot,const char* filename=nullptr) {
+    Market m(venue);
     DepthBook book(m);
-    std::array<Level,400> bids;
-    for (int i=0;i<400;++i) bids[i]={(10000-i)*unit,unit,1};
-    std::array asks{Level{20000*unit,unit,1}};
-    book.apply_levels({m,true,-1,1,1,bids,asks,Clock::now()});
+    std::array<std::array<Level,400>,2> sets{};
+    if (filename) {
+        // Distinct observed bid levels, not a claim that an 800-row
+        // exchange update occurred. Alternate disjoint sets of 400.
+        std::ifstream input(filename);
+        std::string symbol,price,size;
+        unsigned rows;
+        if (!(input>>symbol>>rows) || symbol!=m.symbol || rows!=800)
+            throw std::runtime_error("expected 800 captured bid levels for this symbol");
+        Fixed prior=INT64_MAX-unit;
+        for (auto& set:sets) for (auto& level:set) {
+            std::int64_t seq,orders;
+            if (!(input>>price>>size>>orders>>seq) || seq<=0 || orders<=0 || orders>UINT32_MAX)
+                throw std::runtime_error("bad captured bid level");
+            level={decimal(price),decimal(size),std::uint32_t(orders)};
+            if (level.price>=prior || level.price<=0 || level.size<=0)
+                throw std::runtime_error("expected descending positive bid levels");
+            prior=level.price;
+        }
+        if (input>>price) throw std::runtime_error("unexpected extra level");
+    } else {
+        for (int i=0;i<400;++i) {
+            sets[0][i]={(10000-i)*unit,unit,1};
+            sets[1][i]={(10400-i)*unit,unit,1};
+        }
+    }
+    std::array asks{Level{filename ? sets[0][0].price+unit : 20000*unit,unit,1}};
+    book.apply_levels({m,true,-1,1,1,sets[0],asks,Clock::now()});
     std::array<std::vector<Level>,2> changes;
     std::array<std::string,2> wire;
     std::mt19937 gen(852);
     for (unsigned phase=0;phase<2;++phase) {
         auto& rows=changes[phase];
-        for (const auto& bid:bids) {
-            rows.push_back({bid.price,phase?unit:0,phase});
-            rows.push_back({bid.price+400*unit,phase?0:unit,1-phase});
+        for (std::size_t i=0;i<sets[0].size();++i) {
+            rows.push_back(phase ? sets[0][i] : Level{sets[0][i].price,0,0});
+            rows.push_back(phase ? Level{sets[1][i].price,0,0} : sets[1][i]);
         }
         std::shuffle(rows.begin(),rows.end(),gen);
         auto& body=wire[phase];
-        body=R"({"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"ts":"1","prevSeqId":)"
+        body=R"({"arg":{"channel":"books","instId":")"+m.symbol+R"("},"action":"update","data":[{"ts":"1","prevSeqId":)"
             +std::to_string(1+phase)+R"(,"seqId":)"+std::to_string(2-phase)+R"(,"bids":[)";
         for (const auto& row:rows) {
             if (body.back()!='[') body+=',';
@@ -67,7 +92,8 @@ void depth(bool json, unsigned n) {
         if (levels.size()!=400) throw std::runtime_error("lost levels");
         for (std::size_t j=0;j<levels.size();++j) {
             const auto& row=levels[j];
-            if (row.price!=bids[j].price+(phase?0:400*unit) || row.size!=unit || row.orders!=1)
+            const auto& expected=sets[1-phase][j];
+            if (row.price!=expected.price || row.size!=expected.size || row.orders!=expected.orders)
                 throw std::runtime_error("wrong level");
             result.hash=result.hash*31+row.price+row.size+row.orders;
         }
@@ -102,7 +128,20 @@ void disconnect(unsigned n) {
     result.print("disconnect1024");
 }
 }
-int main(int argc,char**) try {
+int main(int argc,char** argv) try {
+    if ((argc==4 || (argc==5 && std::string_view(argv[4])=="--check")) &&
+        std::string_view(argv[1])=="--levels") {
+        const std::string_view name=argv[2];
+        if (name!="okx-spot" && name!="okx-swap") throw std::invalid_argument("expected OKX venue");
+        auto venue=name=="okx-spot" ? Venue::okx_spot : Venue::okx_swap;
+        std::cout<<"CAPTURE "<<name<<" synthetic_updates=1 seed=852\n";
+        const unsigned n=argc==5 ? 8 : 2000;
+        depth(false,n,venue,argv[3]);
+        depth(true,n,venue,argv[3]);
+        return 0;
+    }
+    if (argc!=1 && (argc!=2 || std::string_view(argv[1])!="--check"))
+        throw std::invalid_argument("expected --check or --levels MARKET FILE");
     const bool check=argc>1;
     depth(false,check?8:2000);
     depth(true,check?8:2000);

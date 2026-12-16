@@ -1,5 +1,6 @@
 #include "dualtrade/gateway.hpp"
 #include "dualtrade/exchange.hpp"
+#include "adapter_support.hpp"
 #include "dualtrade/journal.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -9,6 +10,7 @@
 namespace dt {
 std::string PublicApi::get(std::string path) const {
     auto reply = http.send(Request(std::move(path)));
+    protocol::check_status(reply);
     if (reply.status != 200) throw std::runtime_error("public HTTP " + std::to_string(reply.status));
     return std::move(reply.body);
 }
@@ -158,6 +160,7 @@ Report Gateway::cancel(const Order& order, Report previous) {
     check_id(order.id);
     // A cancel by ID may be the first observation after a process restart.
     if (!orders_.find(order.id)) orders_.apply(order,previous);
+    std::exception_ptr unconfirmed;
     try {
         auto reply = call(Action::cancel, order);
         auto ack = parse_report(api_.market, Action::cancel, order, reply);
@@ -168,10 +171,17 @@ Report Gateway::cancel(const Order& order, Report previous) {
     } catch (const Throttled&) {
         recovery_required_=true;
         throw;
-    } catch (const std::exception& e) {
-        uncertain(order, "cancel", e);
+    } catch (const std::exception&) {
+        unconfirmed=std::current_exception();
     }
-    return reconcile(order, previous, true);
+    // A cancellation rejection can race with a terminal push. Report an
+    // error only when the authoritative query could not settle the order.
+    auto result=reconcile(order,previous,true);
+    if (unconfirmed && !terminal(result.state)) {
+        try {std::rethrow_exception(unconfirmed);}
+        catch (const std::exception& e) {uncertain(order,"cancel",e);}
+    }
+    return result;
 }
 
 void Gateway::validate_place(const Order& order, const Quote& quote) const {

@@ -9,11 +9,11 @@ namespace json=boost::json;
 #define CHECK(x) do { if (!(x)) throw std::runtime_error("close assertion line "+std::to_string(__LINE__)); } while(false)
 
 enum class Case { gap, already_canceled, filled, cancel_limit, query_limit, ws_limit,
-                  missing, timeout, terminal, ambiguous_ws, lost_write, stale_fill };
+                  missing, timeout, terminal, ambiguous_ws, lost_write, stale_fill, clock_http_limit, clock_api_limit };
 
 struct Fake : ws_fixture::Mock {
     Case mode;
-    int posts{},queries{};
+    int posts{},queries{},clock_reads{};
     Fixed qty{};
     explicit Fake(Case c):mode(c){}
     Reply send(const Request& req) override {
@@ -29,6 +29,10 @@ struct Fake : ws_fixture::Mock {
             return {200,R"({"code":"0","data":[)"+ws_fixture::row(fixtures::id)+"]}"};
         }
         CHECK(req.method=="GET");
+        if (req.path==m.time_path() && ++clock_reads>1) {
+            if (mode==Case::clock_http_limit) return {429,"{}"};
+            if (mode==Case::clock_api_limit) return {200,R"({"code":"50011","data":[]})"};
+        }
         if (req.path.starts_with("/api/v5/trade/orders-pending"))
             return {200,R"({"code":"0","data":[]})"};
         if (!req.path.starts_with("/api/v5/trade/order?")) return Mock::send(req);
@@ -102,6 +106,11 @@ void close_at(Case mode) {
     CHECK(!cleanup.finish(cycle));
     CHECK(placed==1 && canceled==unsigned(mode==Case::ambiguous_ws));
     const auto report=g.orders().at(fixtures::id).report;
+    if (mode==Case::clock_http_limit || mode==Case::clock_api_limit) {
+        CHECK(throttled(error) && api.clock_reads==2 && !api.posts && !api.queries);
+        CHECK(!cycle.closed() && risk.charged()==initial);
+        return;
+    }
     if (mode==Case::ws_limit || mode==Case::cancel_limit || mode==Case::query_limit) {
         CHECK(throttled(error ? error : reason));
         CHECK(api.posts==int(mode!=Case::ws_limit) && api.queries==int(mode==Case::query_limit));
@@ -137,6 +146,6 @@ int main(){
     } catch (const Throttled&) {CHECK(http.calls==1);}
     for (auto mode:{Case::gap,Case::already_canceled,Case::filled,Case::cancel_limit,Case::query_limit,
                    Case::ws_limit,Case::missing,Case::timeout,Case::terminal,Case::ambiguous_ws,
-                   Case::lost_write,Case::stale_fill}) close_at(mode);
-    std::cout<<"PASS 12 offline stop cases, bounded REST cancel and authoritative terminal state\n";
+                   Case::lost_write,Case::stale_fill,Case::clock_http_limit,Case::clock_api_limit}) close_at(mode);
+    std::cout<<"PASS 14 offline stop cases, bounded REST cancel and authoritative terminal state\n";
 }

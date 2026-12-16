@@ -25,7 +25,10 @@ std::string OkxProtocol::path(const Market& m, Endpoint ep) {
 }
 
 std::int64_t OkxProtocol::time(std::string_view body) {
-    return integer(okx_data(json::parse(body)).at("ts"));
+    auto root=json::parse(body);
+    auto code=integer(root.at("code"));
+    if (code) throw_okx_error(code);
+    return integer(okx_data(root).at("ts"));
 }
 
 Rules OkxProtocol::rules(const Market& m, std::string_view body) {

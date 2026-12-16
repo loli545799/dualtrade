@@ -55,11 +55,11 @@ int main(){
         const auto start=now;
         Clock::time_point published{};
         auto feed=[&](unsigned source,unsigned seq) {
-            auto emit=[&](const auto&,auto arrival) {
+            auto publish=[&](const auto&,auto arrival) {
                 if (arrival==start+2ms) published=now;
                 return true;
             };
-            CHECK(merge.accept(source,seq,{},false,now,T{},emit)==Merge::more);
+            CHECK(merge.accept(source,seq,{},false,now,T{},publish)==Merge::more);
             now+=1ms;
         };
         feed(0,10); feed(1,10);

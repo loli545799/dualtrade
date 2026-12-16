@@ -37,5 +37,5 @@ public:
 
 // Return false from the callback to stop. A reconnect starts a new sequence epoch.
 using OnQuote = std::function<bool(const Quote&)>;
-void stream(const Market&, const OnQuote&, unsigned retries = 2);
+void stream(const Market&, const OnQuote&, unsigned retries = 2, unsigned sources = 1);
 } // namespace dt

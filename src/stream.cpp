@@ -49,7 +49,10 @@ static asio::awaitable<void> listen(Context& ctx, const Market& market, const On
     co_await wire.async_close(ws::close_code::normal, asio::redirect_error(use_awaitable, ignored));
 }
 
-void stream(const Market& market, const OnQuote& callback, unsigned retries) {
+void redundant_stream(const Market&,const OnQuote&,unsigned);
+void stream(const Market& market, const OnQuote& callback, unsigned retries,unsigned sources) {
+    if (sources==2 && okx(market)) return redundant_stream(market,callback,retries);
+    if (sources!=1) throw std::invalid_argument("dual feed requires OKX");
     Context ctx;
     for (unsigned attempt = 0;; ++attempt) {
         try {

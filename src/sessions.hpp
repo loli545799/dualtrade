@@ -14,7 +14,7 @@ struct SessionOps {
     void (*feed)(const Market&, const FeedHandler&, unsigned){};
     void (*watch)(const Market&, const Keys&, OrderManager&, std::chrono::seconds,
                   const std::function<void()>&, const OnOrder&, unsigned){};
-    void (*cycle)(const Market&, const Keys&, int){};
+    void (*cycle)(const Market&, const Keys&, int, unsigned){};
 };
 
 inline SessionOps sessions(const Market& market) {

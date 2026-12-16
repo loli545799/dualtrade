@@ -87,6 +87,7 @@ struct FeedHandler {
     std::function<bool(const DepthBook&, BookEvent)> book;
     std::function<void(const Trade&)> trade;
     std::function<void()> disconnected;
+    unsigned sources=1;
 };
 void okx_feed(const Market&, const FeedHandler&, unsigned retries = 3);
 } // namespace dt

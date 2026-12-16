@@ -2,6 +2,7 @@
 #include "dualtrade/matching.hpp"
 #include "dualtrade/journal.hpp"
 #include "sessions.hpp"
+#include "dualtrade/runner.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
@@ -23,7 +24,7 @@ int count_arg(std::string_view s) {
     return n;
 }
 
-void probe(const Market& m, int count) {
+void probe(const Market& m, int count,unsigned sources) {
     Https session(m);
     PublicApi api(m, session);
     auto start = Clock::now();
@@ -36,7 +37,7 @@ void probe(const Market& m, int count) {
     stream(m, [&](const Quote& q) {
         last = q;
         return ++received < count;
-    });
+    },2,sources);
     std::osyncstream(std::cout) << "PASS " << name(m.venue) << " " << m.symbol
         << " tick=" << format(rules.tick) << " step=" << format(rules.step)
         << " unit=" << format(rules.contract) << " minSize=" << format(rules.min_qty)
@@ -46,7 +47,7 @@ void probe(const Market& m, int count) {
         << " ws_ask=" << format(last.ask) << '\n';
 }
 
-void depth_feed(const Market& m, int count) {
+void depth_feed(const Market& m, int count,unsigned sources) {
     int frames = 0, trades = 0, snapshots = 0;
     sessions(m).feed(m, {
         [&](const DepthBook& book, BookEvent event) {
@@ -65,7 +66,7 @@ void depth_feed(const Market& m, int count) {
             std::osyncstream(std::cout) << "TRADE " << m.symbol << " ts=" << t.timestamp
                 << " id=" << t.id << (t.taker==Side::buy ? " buy " : " sell ")
                 << format(t.price) << '@' << format(t.size) << '\n';
-        }, {}
+        }, {},sources
     }, 3);
     std::osyncstream(std::cout) << "FEED " << name(m.venue) << " frames=" << frames
         << " snapshots=" << snapshots << " trades=" << trades << '\n';
@@ -257,21 +258,32 @@ int run_markets(std::string_view selector, const std::string& base, F task) {
 int main(int argc, char** argv) try {
     const std::string_view cmd = argc >= 2 ? argv[1] : "";
     if (cmd=="markets" && argc==2) { list_markets(); return 0; }
+    unsigned sources=1;
+    if ((cmd=="probe" || cmd=="feed" || cmd=="ws-cycle") && argc>2) {
+        int last=argc-1-(cmd=="ws-cycle" && argv[argc-1]=="--submit-demo"sv);
+        if (argv[last]=="--dual"sv) {
+            if (last<3) throw std::invalid_argument("select okx-spot or okx-swap");
+            require_session(argv[2],cmd);
+            sources=2;
+            if (last!=argc-1) argv[last]=argv[argc-1];
+            --argc;
+        }
+    }
     if (cmd == "ws-cycle") {
         if ((argc != 5 && argc != 6) || argv[argc-1] != "--submit-demo"sv)
             throw std::invalid_argument("ws-cycle requires MARKET BASE [COUNT] --submit-demo");
         require_session(argv[2],cmd);
         const int n = argc == 6 ? count_arg(argv[4]) : 1;
         if (n > 20) throw std::invalid_argument("demo cycle count limited to 20");
-        return run_markets(argv[2], argv[3], [n](const Market& m) {
-            sessions(m).cycle(m, credentials(m), n);
+        return run_markets(argv[2], argv[3], [n,sources](const Market& m) {
+            sessions(m).cycle(m, credentials(m), n,sources);
         });
     }
     if ((cmd == "feed" || cmd == "sweep" || cmd == "watch") && argc >= 3 && argc <= 5) {
         require_session(argv[2],cmd);
         int n = argc == 5 ? count_arg(argv[4]) : (cmd == "watch" ? 30 : cmd == "sweep" ? 1 : 20);
         return run_markets(argv[2], argc >= 4 ? argv[3] : "BTC", [=](const Market& m) {
-            if (cmd == "feed") return depth_feed(m, n);
+            if (cmd == "feed") return depth_feed(m,n,sources);
             if (cmd == "watch") return watch(m, n);
             Https session(m);
             paper_depth(m, PublicApi(m, session).rules(), n, true);
@@ -280,7 +292,7 @@ int main(int argc, char** argv) try {
     if (argc <= 5 && (cmd == "probe" || cmd == "paper")) {
         int count = argc == 5 ? count_arg(argv[4]) : 3;
         return run_markets(argc >= 3 ? argv[2] : "all", argc >= 4 ? argv[3] : "BTC",
-            [=](const Market& m) { (cmd == "paper" ? paper : probe)(m, count); });
+            [=](const Market& m) { if (cmd=="paper") paper(m,count); else probe(m,count,sources); });
     }
     if (cmd == "account" && argc == 3)
         return run_markets(argv[2], "BTC", [](const Market& m) { demo(m, "account", {}); });
@@ -311,7 +323,7 @@ int main(int argc, char** argv) try {
         "dualtrade snapshot MARKET BASE\n"
         "dualtrade recover MARKET BASE\n"
         "dualtrade cycle MARKET BASE --submit-demo\n"
-        "dualtrade ws-cycle MARKET BASE [COUNT] --submit-demo\n"
+        "dualtrade ws-cycle MARKET BASE [COUNT] [--dual] --submit-demo\n"
         "dualtrade place MARKET BASE buy|sell PRICE SIZE [--reduce-only] --submit-demo\n"
         "dualtrade query MARKET BASE ID\n"
         "dualtrade cancel MARKET BASE ID --submit-demo\n"

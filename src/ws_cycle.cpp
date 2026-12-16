@@ -42,7 +42,7 @@ void print(const Market& m, const Sample& s) {
 
 // A connection failure need not mean the order failed. Only consider the
 // current batch's IDs, never retry a placement, and never touch unrelated orders.
-void recover(Gateway& rest, const Order& order) {
+void recover(Gateway& rest, const Order& order,bool cancel_attempted) {
     std::cerr << "WS interrupted, reconciling id=" << order.id << '\n';
     try {
         auto report = rest.query(order);
@@ -52,6 +52,10 @@ void recover(Gateway& rest, const Order& order) {
     } catch (const std::exception&) {
         // A just-submitted order may not be visible to REST yet.
     }
+    if (cancel_attempted) {
+        std::cerr<<"cancel already attempted, inspect order with recover, no automatic retry\n";
+        return;
+    }
     auto result = rest.cancel(order);
     if (!terminal(result.state) || result.filled)
         std::cerr << "inspect demo order id=" << order.id << " status=" << name(result.state)
@@ -59,7 +63,7 @@ void recover(Gateway& rest, const Order& order) {
 }
 } // namespace
 
-void ws_cycle(const Market& market, const Keys& keys, int count) {
+void ws_cycle(const Market& market, const Keys& keys, int count,unsigned sources) {
     if (!okx(market) || count < 1 || count > 20)
         throw std::invalid_argument("invalid OKX demo batch");
     Https http(market);
@@ -82,6 +86,7 @@ void ws_cycle(const Market& market, const Keys& keys, int count) {
         if (active() && samples[index].complete()) ++index;
     };
     WsHooks hooks;
+    hooks.sources=sources;
     hooks.done = done;
     hooks.waiting = active;
     hooks.quote = [&](WsOrders& ws, const Quote& quote) {
@@ -141,7 +146,7 @@ void ws_cycle(const Market& market, const Keys& keys, int count) {
             const auto* known = gateway.orders().find(ids[index]);
             if (known && !terminal(known->report.state)) {
                 try {
-                    recover(gateway, known->order);
+                    recover(gateway, known->order,samples[index].cancel!=Time{});
                 } catch (...) {
                     persist();
                     throw;

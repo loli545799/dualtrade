@@ -1,230 +1,183 @@
-#include "dualtrade/depth.hpp"
+#include "okx_group.hpp"
 #include "dualtrade/builtin.hpp"
 #include "reconnect.hpp"
-#include "dualtrade/manager.hpp"
-#include "dualtrade/ws_orders.hpp"
-#include "tls.hpp"
 #include "watch_lane.hpp"
-
-#include <boost/beast/websocket.hpp>
-#include <boost/beast/websocket/ssl.hpp>
 #include <iostream>
 #include <syncstream>
 #include <thread>
 
-namespace dt {
-namespace {
-using namespace net;
-namespace ws = beast::websocket;
-using Frame = std::function<bool(std::string_view)>;
-
-struct Channel {
-    ws::stream<Tls> wire;
-    asio::steady_timer heartbeat;
-    std::string route, subscription;
-    Frame frame;
-    const Keys* login;
-    Clock::time_point last_rx{};
-    WsWriteQueue writes;
-    std::int64_t offset_ms{};
-
-    Channel(Context& c, std::string path, std::string sub, Frame handler, const Keys* keys)
-        : wire(c.io, c.tls), heartbeat(c.io), route(std::move(path)), subscription(std::move(sub)),
-          frame(std::move(handler)), login(keys), writes(keys ? 33 : 1) {}
-};
-
-// All channels for one instrument share the same executor. If either drops,
-// stop the pair so the consumer cannot trade on a stale or partial book.
-struct Group {
-    Context ctx;
-    std::string host;
-    std::vector<std::unique_ptr<Channel>> channels;
-    asio::steady_timer deadline{ctx.io};
-    asio::steady_timer watchdog{ctx.io};
-    std::exception_ptr failure;
-    bool stopped{};
-
-    explicit Group(const Market& m) : host(m.ws_host()) {
-        if (!okx(m)) throw std::invalid_argument("OKX market required");
-    }
-
-    void add(std::string path, std::string sub, Frame on_frame, const Keys* login = nullptr) {
-        channels.emplace_back(std::make_unique<Channel>(ctx, std::move(path), std::move(sub),
-                                                       std::move(on_frame), login));
-    }
-
-    void stop(std::exception_ptr reason = {}) {
-        if (stopped) return;
-        stopped = true;
-        failure = reason;
-        deadline.cancel();
-        watchdog.cancel();
-        for (auto& channel : channels) {
-            channel->heartbeat.cancel();
-            // A closed TCP socket does not disarm Beast's idle timer. Leaving
-            // it outstanding delays io_context::run() by up to 30 seconds.
-            channel->wire.set_option(ws::stream_base::timeout{ws::stream_base::none(),
-                                                              ws::stream_base::none(), false});
-            beast::error_code ignored;
-            beast::get_lowest_layer(channel->wire).socket().close(ignored);
-        }
-    }
-
-    // A Beast stream permits one write at a time. All producers, including
-    // the heartbeat, run on the same executor and share this bounded queue.
-    void write_next(Channel& ch) {
-        ch.wire.async_write(asio::buffer(ch.writes.front()),
-            [this, &ch](beast::error_code ec, std::size_t) {
-                if (stopped) return;
-                if (ec) {
-                    stop(std::make_exception_ptr(boost::system::system_error(ec)));
-                    return;
-                }
-                ch.writes.pop();
-                if (!ch.writes.empty()) write_next(ch);
-            });
-    }
-
-    asio::awaitable<void> keep_alive(Channel& ch) {
-        while (!stopped) {
-            ch.heartbeat.expires_after(5s);
-            co_await ch.heartbeat.async_wait(use_awaitable);
-            if (stopped || Clock::now() - ch.last_rx < 15s) continue;
-            if (ch.writes.empty()) {
-                ch.writes.push([](WsFrame& frame) { frame = "ping"; });
-                write_next(ch);
-            }
-        }
-    }
-
-    asio::awaitable<void> read(Channel& ch) {
-        auto& wire = ch.wire;
-        co_await ctx.connect(wire.next_layer(), host);
-        if (stopped) co_return;
-        wire.set_option(ws::stream_base::timeout{6s, 30s, false});
-        wire.read_message_max(256 * 1024);
-        co_await wire.async_handshake(host, ch.route, use_awaitable);
-        wire.text(true);
-        beast::flat_static_buffer<256 * 1024> buf;
-        if (ch.login) {
-            auto login = okx_ws_login(*ch.login, now_ms() + ch.offset_ms);
-            co_await wire.async_write(asio::buffer(login), use_awaitable);
-            co_await wire.async_read(buf, use_awaitable);
-            auto raw = buf.data();
-            if (!login_ok({static_cast<const char*>(raw.data()), raw.size()}))
-                throw ApiError("OKX private WebSocket login failed");
-            buf.consume(buf.size());
-        }
-        co_await wire.async_write(asio::buffer(ch.subscription), use_awaitable);
-        ch.last_rx = Clock::now();
-        asio::co_spawn(ctx.io, keep_alive(ch), [this](std::exception_ptr e) { if (e) stop(e); });
-        while (!stopped) {
-            co_await wire.async_read(buf, use_awaitable);
-            if (stopped) co_return;
-            ch.last_rx = Clock::now();
-            const auto raw = buf.data();
-            const std::string_view msg(static_cast<const char*>(raw.data()), raw.size());
-            if (msg != "pong" && !ch.frame(msg)) co_return;
-            buf.consume(raw.size());
-        }
-    }
-
-    void run(Clock::time_point until = Clock::time_point::max()) {
-        if (until != Clock::time_point::max()) {
-            deadline.expires_at(until);
-            deadline.async_wait([this](auto ec) { if (!ec) stop(); });
-        }
-        for (auto& c : channels)
-            asio::co_spawn(ctx.io, read(*c), [this](std::exception_ptr e) { stop(e); });
-        ctx.io.run();
-        if (failure) std::rethrow_exception(failure);
-    }
-};
-
-std::string subscribe(const Market& m, std::string channel) {
-    auto arg = R"({"op":"subscribe","args":[{"channel":")" + channel + R"(","instId":")" + m.symbol + '"';
-    if (channel == "orders") arg += m.traits().perpetual ? R"(,"instType":"SWAP")" : R"(,"instType":"SPOT")";
-    return arg + "}]}";
+namespace dt::okstream {
+std::string subscribe(const Market& m,std::string channel) {
+    auto arg=R"({"op":"subscribe","args":[{"channel":")"+channel+R"(","instId":")"+m.symbol+'"';
+    if (channel=="orders") arg+=m.traits().perpetual ? R"(,"instType":"SWAP")" : R"(,"instType":"SPOT")";
+    return arg+"}]}";
 }
 
-void backoff(const Market& m, unsigned attempt, Clock::time_point until=Clock::time_point::max()) {
-    std::osyncstream(std::cerr) << m.traits().name << " resubscribing, attempt " << attempt + 1 << '\n';
+Quotes::Quotes(Group& sockets,const Market& m,unsigned sources,unsigned retries,decltype(emit) handler,
+               bool continuous):market(m),pair(sources),emit(std::move(handler)) {
+    for (unsigned i=0;i<sources;++i) {
+        auto& ch=sockets.add(m.ws_path(),m.subscription(),[this,i](auto message,auto t0){
+            Quote quote;
+            auto status=try_quote(market,message,quote);
+            if (status==WireStatus::control) return Flow::more;
+            if (status!=WireStatus::ok) return Flow::malformed;
+            return flow(pair.accept(i,quote.sequence,{},false,t0,quote,emit));
+        });
+        if (sources==2 || continuous) {
+            ch.retries=retries;
+            ch.dropped=[this,i,continuous]{
+                auto result=pair.drop(i,emit);
+                if (continuous && result==Merge::gap) {
+                    std::osyncstream(std::cerr)<<market.symbol<<" quote unavailable, awaiting new epoch\n";
+                    pair.reset();
+                    return Merge::more;
+                }
+                return result;
+            };
+        }
+    }
+}
+void Quotes::print() const {
+    if (pair.sources()==2) {
+        std::osyncstream out(std::cout);
+        pair.stats.print(out,market.symbol,"bbo-tbt");
+    }
+}
+} // namespace dt::okstream
+
+namespace dt {
+using namespace okstream;
+namespace {
+void backoff(const Market& m,unsigned attempt,Clock::time_point until=Clock::time_point::max()) {
+    std::osyncstream(std::cerr)<<m.traits().name<<" resubscribing, attempt "<<attempt+1<<'\n';
     std::this_thread::sleep_until(std::min(until,Clock::now()+retry_delay(attempt)));
 }
-} // namespace
+}
+void redundant_stream(const Market& m,const OnQuote& handler,unsigned retries) {
+    for (unsigned attempt=0;;++attempt) {
+        Context ctx;
+        Group sockets(ctx,m);
+        Quotes quotes(sockets,m,2,retries,[&](const Quote& q,auto){return handler(q);});
+        try {sockets.run();}
+        catch (const SequenceGap&) {
+            quotes.print();
+            if (attempt>=retries) throw;
+            backoff(m,attempt);
+            continue;
+        }
+        quotes.print();
+        return;
+    }
+}
 
-void WsOrders::run(Gateway& gateway, const WsHooks& hooks, std::chrono::seconds timeout) {
-    const auto& market = gateway.api_.market;
-    Group sockets(market);
-    auto last_send_limit = Clock::time_point::max();
-    sockets.add("/ws/v5/private", subscribe(market, "orders"), {}, &gateway.keys_);
-    auto& orders = *sockets.channels.front();
-    orders.offset_ms = gateway.offset_;
-    WsOrders router(gateway, orders.writes, [&](bool idle) {
-        if (sockets.stopped) throw ApiError("WS session stopped");
-        last_send_limit = Clock::now() + WsRequests::timeout;
-        if (idle) sockets.write_next(orders);
-    });
-    // A later request cannot extend the deadline of an earlier one. The demo
-    // also waits for an order push after an ACK has left the request table.
-    auto arm = [&] {
-        auto due = router.next_deadline();
-        if (hooks.waiting && hooks.waiting()) due = std::min(due, last_send_limit);
-        if (sockets.watchdog.expiry() == due) return;
+void WsOrders::run(Gateway& gateway,const WsHooks& hooks,std::chrono::seconds timeout) {
+    const auto& market=gateway.api_.market;
+    Context ctx;
+    Group sockets(ctx,market);
+    LatencyLog log;
+    std::unique_ptr<WsOrders> router;
+    auto last_send_limit=Clock::time_point::max();
+    auto& orders=sockets.add("/ws/v5/private",subscribe(market,"orders"),{},&gateway.keys_);
+    orders.offset_ms=gateway.offset_;
+    orders.opened=[&]{
+        router=std::make_unique<WsOrders>(gateway,orders.queue(),[&](bool idle){
+            last_send_limit=Clock::now()+WsRequests::timeout;
+            if (idle) sockets.write_next(orders);
+        });
+    };
+    auto arm=[&]{
+        auto due=router->next_deadline();
+        if (hooks.waiting && hooks.waiting()) due=std::min(due,last_send_limit);
+        if (sockets.watchdog.expiry()==due) return;
         sockets.watchdog.expires_at(due);
-        if (due == Clock::time_point::max()) return;
-        sockets.watchdog.async_wait([&sockets, due](auto ec) {
-            if (!ec && sockets.watchdog.expiry() == due)
+        if (due==Clock::time_point::max()) return;
+        sockets.watchdog.async_wait([&sockets,due](auto ec){
+            if (!ec && sockets.watchdog.expiry()==due)
                 sockets.stop(std::make_exception_ptr(ApiError("WS response timeout")));
         });
     };
-    // A failed trading socket is not automatically reconnected. The owner
-    // must reconcile any outstanding client IDs before starting a new session.
-    orders.frame = [&](std::string_view message) {
-        router.receive(message, hooks);
+    orders.frame=[&](auto msg,auto){
+        if (router->try_receive(msg,hooks)==WireStatus::malformed) return Flow::malformed;
         arm();
-        return !hooks.done();
+        return keep(!hooks.done());
     };
-    std::uint64_t last = 0;
-    Exchanges::visit(market,[&]<class A> {
-        if constexpr (std::derived_from<A,OkxProtocol>) {
-            sockets.add(market.ws_path(), market.subscription(), [&](std::string_view message) {
-                auto quote = decode_frame<A>(market, message);
-                if (router.ready() && quote && (!last || quote->sequence > last)) {
-                    last = quote->sequence;
-                    hooks.quote(router, *quote);
-                    arm();
-                }
-                return !hooks.done();
-            });
+    Quotes quotes(sockets,market,hooks.sources,3,[&](const Quote& q,auto t0){
+        if (router && router->ready()) {
+            router->on_quote(hooks,q,t0,log);
+            arm();
         }
+        return !hooks.done();
     });
+    auto print=[&]{
+        quotes.print();
+        std::osyncstream out(std::cout);
+        log.print(out,market.symbol);
+    };
     try {
-        sockets.run(Clock::now() + timeout);
+        sockets.run(Clock::now()+timeout);
         if (!hooks.done()) throw ApiError("OKX WS session timed out");
-        if (router.outstanding()) throw ApiError("WS session ended with unresolved requests");
+        if (!router || router->outstanding()) throw ApiError("WS session ended with unresolved requests");
     } catch (...) {
         gateway.recovery_required_=true;
+        print();
         throw;
     }
+    print();
 }
 
-void okx_feed(const Market& m, const FeedHandler& handler, unsigned retries) {
+void okx_feed(const Market& m,const FeedHandler& handler,unsigned retries) {
     DepthBook book(m);
-    TradeTape tape(m);
+    std::int64_t last_trade{};
     run_feed(book,handler,retries,[&] {
-        Group sockets(m);
-        sockets.add(m.ws_path(), subscribe(m, "books"), [&](std::string_view msg) {
-            auto event = book.apply(msg);
-            if (event == BookEvent::control || event == BookEvent::heartbeat) return true;
-            return handler.book(book, event);
-        });
-        sockets.add("/ws/v5/business", subscribe(m, "trades-all"), [&](std::string_view msg) {
-            for (const auto& t : tape.apply(msg)) handler.trade(t);
+        Context ctx;
+        Group sockets(ctx,m);
+        Twin<BookPacket,16> books(handler.sources);
+        Twin<Trade> prints(handler.sources);
+        BookPacket packet{};
+        std::array<TradeTape,2> tape{TradeTape(m),TradeTape(m)};
+        auto level=[&](const BookPacket& data,auto){
+            auto event=book.try_levels(data.view(m));
+            if (event==BookEvent::gap || event==BookEvent::malformed) {
+                sockets.stop(std::make_exception_ptr(SequenceGap("invalid merged book")));
+                return false;
+            }
+            return event==BookEvent::heartbeat || handler.book(book,event);
+        };
+        auto trade=[&](const Trade& t,auto){
+            if (t.id>last_trade) {handler.trade(t);last_trade=t.id;}
             return true;
-        });
+        };
+        for (unsigned i=0;i<handler.sources;++i) {
+            auto& depth=sockets.add(m.ws_path(),subscribe(m,"books"),[&,i](auto msg,auto t0){
+                auto status=decode_book(m,msg,packet,t0);
+                if (status==WireStatus::control) return Flow::more;
+                if (status!=WireStatus::ok) return Flow::malformed;
+                std::optional<std::uint64_t> prev;
+                if (!packet.snapshot) prev=packet.prev;
+                return flow(books.accept(i,packet.next,prev,packet.snapshot,t0,packet,level));
+            });
+            auto& trades=sockets.add("/ws/v5/business",subscribe(m,"trades-all"),[&,i](auto msg,auto t0){
+                std::span<const Trade> rows;
+                if (tape[i].try_apply(msg,rows)==WireStatus::malformed) return Flow::malformed;
+                for (const auto& t:rows) {
+                    auto result=prints.accept(i,t.id,{},false,t0,t,trade);
+                    if (result!=Merge::more) return flow(result);
+                }
+                return Flow::more;
+            });
+            if (handler.sources==2) {
+                depth.retries=trades.retries=retries;
+                depth.dropped=[&,i]{return books.drop(i,level);};
+                trades.dropped=[&,i]{return prints.drop(i,trade);};
+            }
+        }
         sockets.run();
-    },[&](unsigned attempt){ backoff(m,attempt); });
+        if (handler.sources==2) {
+            std::osyncstream out(std::cout);
+            books.stats.print(out,m.symbol,"books");
+            prints.stats.print(out,m.symbol,"trades-all");
+        }
+    },[&](unsigned attempt){backoff(m,attempt);});
 }
 
 void watch_orders(const Market& m, const Keys& keys, OrderManager& orders, std::chrono::seconds duration,
@@ -232,7 +185,8 @@ void watch_orders(const Market& m, const Keys& keys, OrderManager& orders, std::
     auto until = Clock::now() + duration;
     for (unsigned attempt = 0;; ++attempt) {
         try {
-            Group sockets(m);
+            Context ctx;
+            Group sockets(ctx,m);
             bool ready = false;
             // Transfer OMS ownership to one worker for the entire connection.
             // REST synchronization may block, but reads and heartbeats continue.
@@ -245,9 +199,9 @@ void watch_orders(const Market& m, const Keys& keys, OrderManager& orders, std::
             },[&sockets](std::exception_ptr error) {
                 asio::post(sockets.ctx.io,[&sockets,error]{sockets.stop(error);});
             });
-            sockets.add("/ws/v5/private", subscribe(m, "orders"), [&](std::string_view msg) {
+            sockets.add("/ws/v5/private", subscribe(m, "orders"), [&](std::string_view msg,auto) {
                 lane.push(msg);
-                return true;
+                return Flow::more;
             }, &keys);
             try { sockets.run(until); }
             catch (...) {

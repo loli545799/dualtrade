@@ -147,6 +147,11 @@ public:
     static void run(Gateway&, const WsHooks&, std::chrono::seconds timeout);
 };
 
+struct WsLoopOptions {
+    bool busy_poll{};
+    unsigned warm_us{};
+};
+
 struct WsHooks {
     std::function<void(WsOrders&, const Quote&)> quote;
     std::function<void(WsOrders&, const WsAck&)> ack;
@@ -156,5 +161,6 @@ struct WsHooks {
     // Only after a fully correlated batch response. Failures also trigger recovery.
     std::function<void(WsOrders&, std::string_view, std::int64_t)> cancel_error;
     unsigned sources=1;
+    WsLoopOptions loop{};
 };
 } // namespace dt

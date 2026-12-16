@@ -1,6 +1,6 @@
 #pragma once
-#include "dualtrade/orders.hpp"
+#include "dualtrade/ws_orders.hpp"
 
 namespace dt {
-void ws_cycle(const Market&, const Keys&, int count,unsigned sources=1);
+void ws_cycle(const Market&, const Keys&, int count,unsigned sources=1,WsLoopOptions loop={});
 }

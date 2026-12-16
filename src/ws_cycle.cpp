@@ -42,7 +42,7 @@ void print(const Market& m, const Sample& s) {
 
 } // namespace
 
-void ws_cycle(const Market& market, const Keys& keys, int count,unsigned sources) {
+void ws_cycle(const Market& market, const Keys& keys, int count,unsigned sources,WsLoopOptions loop) {
     if (!okx(market) || count < 1 || count > 20)
         throw std::invalid_argument("invalid OKX demo batch");
     Https http(market);
@@ -66,6 +66,7 @@ void ws_cycle(const Market& market, const Keys& keys, int count,unsigned sources
     };
     WsHooks hooks;
     hooks.sources=sources;
+    hooks.loop=loop;
     hooks.done = done;
     hooks.waiting = active;
     hooks.quote = [&](WsOrders& ws, const Quote& quote) {

@@ -1,4 +1,5 @@
 #include "okx_group.hpp"
+#include "warm_path.hpp"
 #include "dualtrade/builtin.hpp"
 #include "reconnect.hpp"
 #include "watch_lane.hpp"
@@ -21,7 +22,13 @@ Quotes::Quotes(Group& sockets,const Market& m,unsigned sources,unsigned retries,
             auto status=try_quote(market,message,quote);
             if (status==WireStatus::control) return Flow::more;
             if (status!=WireStatus::ok) return Flow::malformed;
-            return flow(pair.accept(i,quote.sequence,{},false,t0,quote,emit));
+            // Only cache an accepted BBO, never a late duplicate. Copy the
+            // frame after the live callback and before Beast reuses it.
+            return flow(pair.accept(i,quote.sequence,{},false,t0,quote,[&](const Quote& q,auto t){
+                auto more=emit(q,t);
+                if (warmer) warmer->remember(message);
+                return more;
+            }));
         });
         if (sources==2 || continuous) {
             ch.retries=retries;
@@ -72,6 +79,9 @@ void redundant_stream(const Market& m,const OnQuote& handler,unsigned retries) {
 
 void WsOrders::run(Gateway& gateway,const WsHooks& hooks,std::chrono::seconds timeout) {
     const auto& market=gateway.api_.market;
+    if (hooks.loop.busy_poll) profile::require_pinned();
+    std::optional<QuoteWarmup> warmer;
+    if (hooks.loop.warm_us) warmer.emplace(market,gateway.rules_);
     Context ctx;
     Group sockets(ctx,market);
     LatencyLog log;
@@ -108,13 +118,20 @@ void WsOrders::run(Gateway& gateway,const WsHooks& hooks,std::chrono::seconds ti
         }
         return !hooks.done();
     });
+    quotes.warmer=warmer ? &*warmer : nullptr;
     auto print=[&]{
         quotes.print();
         std::osyncstream out(std::cout);
         log.print(out,market.symbol);
+        if (warmer || hooks.loop.busy_poll)
+            out<<"LOOP busy_poll="<<hooks.loop.busy_poll<<" warm_us="<<hooks.loop.warm_us
+               <<" warm_runs="<<(warmer ? warmer->runs() : 0)
+               <<" warm_skips="<<(warmer ? warmer->skipped() : 0)<<'\n';
     };
     try {
-        sockets.run(Clock::now()+timeout);
+        sockets.start(Clock::now()+timeout);
+        run_ws_loop(ctx.io,sockets.stopped,hooks.loop,quotes.warmer);
+        if (sockets.failure) std::rethrow_exception(sockets.failure);
         if (!hooks.done()) throw ApiError("OKX WS session timed out");
         if (!router || router->outstanding()) throw ApiError("WS session ended with unresolved requests");
     } catch (...) {

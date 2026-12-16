@@ -18,6 +18,11 @@ inline void bind_mask(const cpu_set_t& mask) {
     if (::sched_setaffinity(0,sizeof(mask),&mask))
         throw std::system_error(errno,std::generic_category(),"set CPU mask");
 }
+inline void require_pinned() {
+    auto mask=affinity();
+    if (CPU_COUNT(&mask)!=1)
+        throw std::invalid_argument("--busy-poll requires a single pinned CPU (taskset -c CPU)");
+}
 inline void pin(int cpu) {
     if (cpu<0 || cpu>=CPU_SETSIZE) throw std::invalid_argument("invalid CPU id");
     cpu_set_t target;

@@ -41,6 +41,16 @@ denied 'missing DT_OKX_DEMO_KEY' watch okx-spot BTC 3
 denied 'select okx' feed binance-spot ETH 10
 denied 'count' sweep okx-swap BTC -1
 denied 'requires MARKET' ws-cycle okx-swap BTC
+denied 'requires MARKET' ws-cycle okx-spot BTC 1 --warm-us 1000
+denied 'missing --warm-us' ws-cycle okx-spot BTC --warm-us --submit-demo
+denied 'count' ws-cycle okx-spot BTC --warm-us 0 --submit-demo
+denied 'count' ws-cycle okx-spot BTC --warm-us -1 --submit-demo
+denied 'unknown or duplicate' ws-cycle okx-spot BTC --warm-us 1 --warm-us 2 --submit-demo
+denied 'unknown or duplicate' ws-cycle okx-spot BTC 1 --busy-poll --busy-poll --submit-demo
+denied 'missing DT_OKX_DEMO_KEY' ws-cycle okx-spot BTC 1 --dual --warm-us 1000 --submit-demo
+if [[ $(taskset -cp $$) =~ [0-9][,-][0-9] ]]; then
+    denied 'requires a single pinned CPU' ws-cycle okx-spot BTC --busy-poll --submit-demo
+fi
 denied 'select okx' ws-cycle all BTC --submit-demo
 denied 'select okx' ws-cycle binance-spot BTC --submit-demo
 denied 'limited to 20' ws-cycle okx-spot BTC 21 --submit-demo

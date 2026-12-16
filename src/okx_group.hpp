@@ -12,6 +12,7 @@ inline Flow flow(Merge result) {
 inline Flow keep(bool more) {return more ? Flow::more : Flow::stop;}
 using Frame=std::function<Flow(std::string_view,Clock::time_point)>;
 struct Connection;
+class QuoteWarmup;
 struct Channel {
     std::string route,subscription;
     Frame frame;
@@ -50,6 +51,7 @@ struct Quotes {
     const Market& market;
     Twin<Quote> pair;
     std::function<bool(const Quote&,Clock::time_point)> emit;
+    QuoteWarmup* warmer{};
     Quotes(Group&,const Market&,unsigned sources,unsigned retries,decltype(emit),bool continuous=false);
     void print() const;
 };

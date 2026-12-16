@@ -2,6 +2,7 @@
 #include "dualtrade/matching.hpp"
 #include "dualtrade/journal.hpp"
 #include "sessions.hpp"
+#include "affinity.hpp"
 #include "dualtrade/runner.hpp"
 #include <algorithm>
 #include <charconv>
@@ -320,24 +321,36 @@ int main(int argc, char** argv) try {
         return 0;
     }
     unsigned sources=1;
-    if ((cmd=="probe" || cmd=="feed" || cmd=="ws-cycle") && argc>2) {
-        int last=argc-1-(cmd=="ws-cycle" && argv[argc-1]=="--submit-demo"sv);
+    if ((cmd=="probe" || cmd=="feed") && argc>2) {
+        int last=argc-1;
         if (argv[last]=="--dual"sv || (cmd!="feed" && argv[last]=="--dual-first"sv)) {
             if (last<3) throw std::invalid_argument("select okx-spot or okx-swap");
             require_session(argv[2],cmd);
             sources=2;
-            if (last!=argc-1) argv[last]=argv[argc-1];
             --argc;
         }
     }
     if (cmd == "ws-cycle") {
-        if ((argc != 5 && argc != 6) || argv[argc-1] != "--submit-demo"sv)
+        if (argc<5 || argv[argc-1] != "--submit-demo"sv)
             throw std::invalid_argument("ws-cycle requires MARKET BASE [COUNT] --submit-demo");
         require_session(argv[2],cmd);
-        const int n = argc == 6 ? count_arg(argv[4]) : 1;
+        int next=4;
+        const int n=next<argc-1 && !std::string_view(argv[next]).starts_with("--")
+            ? count_arg(argv[next++]) : 1;
         if (n > 20) throw std::invalid_argument("demo cycle count limited to 20");
-        return run_markets(argv[2], argv[3], [n,sources](const Market& m) {
-            sessions(m).cycle(m, credentials(m), n,sources);
+        WsLoopOptions loop;
+        for (;next<argc-1;++next) {
+            const std::string_view opt=argv[next];
+            if ((opt=="--dual" || opt=="--dual-first") && sources==1) sources=2;
+            else if (opt=="--busy-poll" && !loop.busy_poll) loop.busy_poll=true;
+            else if (opt=="--warm-us" && !loop.warm_us) {
+                if (++next>=argc-1) throw std::invalid_argument("missing --warm-us interval");
+                loop.warm_us=count_arg(argv[next]);
+            } else throw std::invalid_argument("unknown or duplicate ws-cycle option");
+        }
+        if (loop.busy_poll) profile::require_pinned();
+        return run_markets(argv[2], argv[3], [n,sources,loop](const Market& m) {
+            sessions(m).cycle(m, credentials(m), n,sources,loop);
         });
     }
     if ((cmd == "feed" || cmd == "sweep" || cmd == "watch") && argc >= 3 && argc <= 5) {
@@ -385,7 +398,7 @@ int main(int argc, char** argv) try {
         "dualtrade snapshot MARKET BASE\n"
         "dualtrade recover MARKET BASE\n"
         "dualtrade cycle MARKET BASE --submit-demo\n"
-        "dualtrade ws-cycle MARKET BASE [COUNT] [--dual|--dual-first] --submit-demo\n"
+        "dualtrade ws-cycle MARKET BASE [COUNT] [--dual|--dual-first] [--busy-poll] [--warm-us N] --submit-demo\n"
         "dualtrade place MARKET BASE buy|sell PRICE SIZE [--reduce-only] --submit-demo\n"
         "dualtrade query MARKET BASE ID\n"
         "dualtrade cancel MARKET BASE ID --submit-demo\n"

@@ -10,11 +10,11 @@ static void check(bool valid, const char* reason) {
     if (!valid) throw std::invalid_argument(reason);
 }
 
-std::string new_id() {
+ClientId make_client_id() {
     unsigned char bytes[12];
     if (RAND_bytes(bytes, sizeof bytes) != 1) throw std::runtime_error("order ID generation failed");
     constexpr char hex[] = "0123456789abcdef";
-    std::string id = "dt";
+    ClientId id = "dt";
     id.reserve(26);
     for (auto b : bytes) {
         id += hex[b >> 4];
@@ -73,7 +73,7 @@ void check_paper_ioc(const Market& m, const Order& o, const Rules& r, const Quot
     validate(m, o, r, q, false);
 }
 
-Order sample_order(const Market& m, const Rules& r, const Quote& q, std::string id) {
+Order sample_order(const Market& m, const Rules& r, const Quote& q, ClientId id) {
     check(r.tick > 0 && r.step > 0 && r.contract > 0 && q.bid > 0, "invalid instrument");
     const auto px = Fixed(Wide(q.bid) * 99 / 100 / r.tick * r.tick);
     check(px > 0, "sample price too low");

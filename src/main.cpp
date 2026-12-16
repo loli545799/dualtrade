@@ -221,12 +221,12 @@ void demo(const Market& m, std::string_view cmd, Order order) {
         std::cout << "DEMO " << m.symbol << " id=" << order.id << " side="
                   << (order.side == Side::buy ? "buy" : "sell") << " px=" << format(order.price)
                   << " size=" << format(order.size) << std::endl;
-        if (cmd != "cycle") journal.record(order.id, "intent");
+        if (cmd != "cycle") journal.record(std::string(order.id), "intent");
         report = cmd == "cycle" ? gateway.cycle(order, quote) : gateway.place(order, quote);
     }
     std::cout << name(m.venue) << " id=" << order.id << " status=" << name(report.state)
               << " filled=" << format(report.filled) << std::endl;
-    if (cmd != "query") journal.record(order.id, name(report.state), report.filled);
+    if (cmd != "query") journal.record(std::string(order.id), name(report.state), report.filled);
     if (report.state == State::unknown || report.state == State::rejected ||
         ((cmd == "cycle" || cmd == "cancel") && (report.state != State::canceled || report.filled)))
         throw std::runtime_error("inspect demo order and any position before proceeding");

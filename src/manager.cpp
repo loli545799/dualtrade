@@ -10,7 +10,6 @@ void OrderManager::reserve(std::size_t orders, std::size_t working) {
     const auto before = nodes_.size();
     if (orders <= before) return;
     nodes_.resize(orders);
-    for (auto i = before; i < orders; ++i) nodes_[i].entry.order.id.reserve(26);
 }
 
 OrderManager::Node& OrderManager::insert(const Order& order, Report report, std::int64_t time) {
@@ -21,7 +20,7 @@ OrderManager::Node& OrderManager::insert(const Order& order, Report report, std:
     node.entry.report = report;
     node.entry.update_ms = time;
     node.slot = active_.size();
-    auto [it, added] = entries_.try_emplace(std::string_view(node.entry.order.id), &node);
+    auto [it, added] = entries_.try_emplace(node.entry.order.id, &node);
     require(added, "duplicate client ID");
     if (terminal(report.state)) return node;
     try {
@@ -89,7 +88,7 @@ bool OrderManager::apply(const Order& o, Report next, std::int64_t time) {
     if (next.state == State::unknown || (next.state == State::accepted && previous.state != State::unknown))
         return false;
     if (!old->order.size && o.size) {
-        // Do not assign the string that backs the hash key.
+        // Keep the identity immutable when enriching a journal-only order.
         old->order.side = o.side;
         old->order.price = o.price;
         old->order.size = o.size;

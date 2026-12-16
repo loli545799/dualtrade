@@ -252,7 +252,7 @@ void uncorrelated_refusal() {
     Gateway g({transport.market, transport},keys);
     auto r=g.prepare();
     auto q=quote(transport.market.venue);
-    auto o=sample_order(transport.market,r,q,id);
+    auto o=sample_order(transport.market,r,q,ClientId(id));
     CHECK(g.place(o,q).state==State::live);
     CHECK(transport.places==1 && transport.queries==1 && !transport.cancels);
     CHECK(g.orders().active_size()==1 && !g.recovery_required());

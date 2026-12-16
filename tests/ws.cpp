@@ -84,17 +84,18 @@ void routes(bool first_push) {
     ws.place(o,q);
     auto body=json::parse(frames.front());
     CHECK(body.at("args").at(0).at("tdMode").as_string()=="cash");
-    CHECK(body.at("id").as_string()=="p"+o.id);
+    CHECK(body.at("id").as_string()=="p"+std::string(o.id));
     rejects([&]{ws.place(o,q);});
     rejects([&]{ws.place(sample_order(mock.m,rules,q),q);});
     CHECK(ws.outstanding()==1 && frames.size()==1);
-    auto ack=[&](bool cancel,std::string id,std::string code="0"){
-        return R"({"id":")"s + (cancel?"c":"p")+o.id+R"(","op":")"+(cancel?"cancel-order":"order")+
+    auto ack=[&](bool cancel,std::string_view key,std::string code="0"){
+        std::string id(key);
+        return R"({"id":")"s + (cancel?"c":"p")+std::string(o.id)+R"(","op":")"+(cancel?"cancel-order":"order")+
             R"(","code":"0","inTime":"123","outTime":"153","data":[{"clOrdId":")"+id+
             R"(","ordId":"321","sCode":")"+code+R"("}]})";
     };
     auto push=[&](std::string state){
-        return "{"+arg+R"(,"data":[{"instId":"BTC-USDT","clOrdId":")"+o.id+
+        return "{"+arg+R"(,"data":[{"instId":"BTC-USDT","clOrdId":")"+std::string(o.id)+
             R"(","side":"buy","sz":")"+format(o.size)+R"(","px":")"+format(o.price)+R"(","state":")"+
             state+R"(","accFillSz":"0","uTime":"1700000000000"}]})";
     };
@@ -151,7 +152,7 @@ void submission_failure(bool disconnect) {
         return;
     }
     ws.place(o,q);
-    auto reply=R"({"id":"p)"s+o.id+R"(","op":"order","code":"1","data":[{"clOrdId":")"+o.id+
+    auto reply=R"({"id":"p)"s+std::string(o.id)+R"(","op":"order","code":"1","data":[{"clOrdId":")"+std::string(o.id)+
         R"(","sCode":"51008"}]})";
     bool rejected=false;
     try{ws.receive(reply,hooks);}catch(const Refused&){rejected=true;}
@@ -180,9 +181,9 @@ void decimal_codec() {
         auto n = i < std::size(limits) ? limits[i] : Fixed(random()%INT64_MAX)+1;
         Order o{fixtures::id, Side::sell, n, INT64_MAX-n+1, true};
         encoder.encode(msg,Action::place,o,fixtures::stamp+i);
-        auto expected = R"({"id":"p)" + o.id + R"(","op":"order","expTime":")" +
+        auto expected = R"({"id":"p)" +std::string(o.id) + R"(","op":"order","expTime":")" +
             std::to_string(fixtures::stamp+i+1500) +
-            R"(","args":[{"instIdCode":9223372036854775807,"clOrdId":")" + o.id +
+            R"(","args":[{"instIdCode":9223372036854775807,"clOrdId":")" +std::string(o.id) +
             R"(","tdMode":"cross","side":"sell","ordType":"post_only","px":")" +
             reference(n) + R"(","sz":")" + reference(o.size) + R"(","reduceOnly":true}]})";
         CHECK(std::string_view(msg.data(), msg.size())==expected);

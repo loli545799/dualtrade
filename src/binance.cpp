@@ -99,11 +99,11 @@ Request binance(const Market& m, Action action, const Order& o) {
     if (action == Action::mode) return Request("/fapi/v1/positionSide/dual");
     auto path = (um ? "/fapi/v1/order?symbol=" : "/api/v3/order?symbol=") + m.symbol;
     if (action != Action::place)
-        return Request(path + "&origClientOrderId=" + o.id, action == Action::cancel ? "DELETE" : "GET");
+        return Request(path + "&origClientOrderId=" + std::string(o.id), action == Action::cancel ? "DELETE" : "GET");
     path += o.side == Side::buy ? "&side=BUY" : "&side=SELL";
     path += um ? "&type=LIMIT&timeInForce=GTX" : "&type=LIMIT_MAKER";
     path += "&quantity=" + format(o.size) + "&price=" + format(o.price)
-         + "&newClientOrderId=" + o.id + (um ? "&newOrderRespType=ACK" : "&newOrderRespType=RESULT");
+         + "&newClientOrderId=" + std::string(o.id) + (um ? "&newOrderRespType=ACK" : "&newOrderRespType=RESULT");
     if (o.reduce_only) path += "&reduceOnly=true";
     return Request(std::move(path), "POST");
 }

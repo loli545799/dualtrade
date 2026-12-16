@@ -116,7 +116,7 @@ public:
     size_t outstanding() const { return pending_.size(); }
     Clock::time_point next_deadline() const { return pending_.earliest(); }
     void place(const Order& order, const Quote& quote) { enqueue(Action::place, order, &quote); }
-    void cancel(const std::string& id);
+    void cancel(std::string_view id);
     // Explicit only. Each order occupies a request slot. One batch per session in flight.
     void cancel_batch(std::span<const std::string_view> ids);
     void receive(std::string_view message, const WsHooks&);

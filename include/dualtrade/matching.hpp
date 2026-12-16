@@ -64,7 +64,7 @@ public:
     void disconnect() noexcept;
     void post(const DepthBook&, const Order&, std::int64_t placed_ms);
     Report ioc(const DepthBook&, const Order&);
-    Report cancel(const std::string& id);
+    Report cancel(std::string_view id);
     const OrderManager& orders() const { return orders_; }
     const auto& fills() const { return fills_; }
     void clear_fills() { fills_.clear(); }

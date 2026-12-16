@@ -115,7 +115,7 @@ void index_test() {
         if (i%2) manager.submit(o);
         CHECK(manager.apply(o,{State::live,0},10));
         orders.push_back(o);
-        expected.insert(o.id);
+        expected.emplace(o.id);
     }
     // Rehash, move, and then exercise every swap-and-pop position.
     manager.reserve(20000,9000);
@@ -126,11 +126,11 @@ void index_test() {
         CHECK(!moved.apply(o,{State::live,0},10));
         CHECK(moved.apply(o,{State::canceled,unit},12));
         CHECK(!moved.apply(o,{State::canceled,unit},12));
-        expected.erase(o.id);
+        expected.erase(std::string(o.id));
         CHECK(moved.active_size()==expected.size());
         if (expected.size()%257==0) {
             auto remaining=expected;
-            for (const auto& live:moved.active()) CHECK(remaining.erase(live.id)==1);
+            for (const auto& live:moved.active()) CHECK(remaining.erase(std::string(live.id))==1);
             CHECK(remaining.empty());
         }
     }

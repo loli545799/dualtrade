@@ -50,16 +50,16 @@ struct Fixture {
         if (keys.key!="fixture") throw ApiError("unexpected fixture identity");
         switch (action) {
             case Action::account: return Request("/account");
-            case Action::place: return Request("/new","POST",o.id);
-            case Action::query: return Request("/status/"+o.id);
-            case Action::cancel: return Request("/close","POST",o.id);
+            case Action::place: return Request("/new","POST",std::string(o.id));
+            case Action::query: return Request("/status/"+std::string(o.id));
+            case Action::cancel: return Request("/close","POST",std::string(o.id));
             default: throw ApiError("unsupported operation");
         }
     }
     static Report report(const Market&, Action, const Order& o, const Reply& r) {
         if (r.status==429) throw Throttled("fixture throttled");
-        if (r.status==200 && r.body=="open "+o.id) return {State::live,0};
-        if (r.status==200 && r.body=="closed "+o.id) return {State::canceled,0};
+        if (r.status==200 && r.body=="open "+std::string(o.id)) return {State::live,0};
+        if (r.status==200 && r.body=="closed "+std::string(o.id)) return {State::canceled,0};
         throw ApiError("invalid fixture report");
     }
     static void account(const Market&, Action, const Reply& r) {

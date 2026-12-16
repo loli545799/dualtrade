@@ -18,7 +18,7 @@ struct Scan {
 
 auto ids(std::vector<Order> orders) {
     std::vector<std::string> result;
-    for (auto& o : orders) result.push_back(std::move(o.id));
+    for (auto& o : orders) result.emplace_back(o.id);
     std::sort(result.begin(), result.end());
     return result;
 }
@@ -31,7 +31,7 @@ void run(int history) {
         auto suffix = std::to_string(i);
         Order o{"dt"+std::string(24-suffix.size(),'0')+suffix,Side::buy,100*unit,unit};
         Report r{i<history ? State::filled : State::live, i<history ? unit : 0};
-        scan.entries.emplace(o.id,ManagedOrder{o,r});
+        scan.entries.emplace(std::string(o.id),ManagedOrder{o,r});
         manager.apply(o,r);
     }
     if (ids(scan.active()) != ids(manager.active()) || manager.active_size()!=working)

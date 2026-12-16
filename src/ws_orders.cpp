@@ -220,7 +220,7 @@ void WsOrders::enqueue(Action action, const Order& o, const Quote* quote) {
     publish(idle);
 }
 
-void WsOrders::cancel(const std::string& id) {
+void WsOrders::cancel(std::string_view id) {
     const auto& entry = gateway_.orders_.at(id);
     require(!terminal(entry.report.state), "cannot cancel a terminal order");
     enqueue(Action::cancel, entry.order, nullptr);
@@ -270,10 +270,9 @@ void WsOrders::receive(std::string_view message, const WsHooks& hooks) try {
     if (auto* event = root.as_object().if_contains("event"); event && event->as_string() == "error")
         throw_okx_error(integer(root.at("code")));
     if (!root.as_object().contains("op")) {
-        Order temp{std::move(spare_id_)};
+        Order temp;
         const auto event = apply_order_message(gateway_.api_.market, gateway_.orders_, root,
             [&](const ManagedOrder& entry) { hooks.order(*this, entry); }, temp);
-        spare_id_ = std::move(temp.id);
         if (event == OrderEvent::subscribe) subscribed_ = true;
         return;
     }

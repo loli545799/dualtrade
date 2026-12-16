@@ -91,7 +91,7 @@ void ws_cycle(const Market& market, const Keys& keys, int count) {
         s.trigger = trigger;
         s.bbo_ms = quote.exchange_ms;
         s.local_us = duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
-        s.order = sample_order(market, rules, quote, ids[index]);
+        s.order = sample_order(market, rules, quote, ClientId(ids[index]));
         s.start = Clock::now();
         ws.place(s.order, quote);
         s.queued = Clock::now();

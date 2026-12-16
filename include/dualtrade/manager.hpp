@@ -17,10 +17,20 @@ class OrderManager {
         ManagedOrder entry;
         std::size_t slot{};
     };
-    // Appending to a deque preserves references. The flat index owns no text:
-    // each key points at a published node's immutable client ID.
+    // Published nodes stay address-stable on append. Keys own the inline
+    // bytes independently, including across map rehashes and OMS moves.
+    struct Hash {
+        using is_transparent=void;
+        std::size_t operator()(std::string_view key) const noexcept {
+            return boost::hash<std::string_view>{}(key);
+        }
+    };
+    struct Equal {
+        using is_transparent=void;
+        bool operator()(std::string_view a,std::string_view b) const noexcept { return a==b; }
+    };
     std::deque<Node> nodes_;
-    boost::unordered_flat_map<std::string_view, Node*> entries_;
+    boost::unordered_flat_map<ClientId,Node*,Hash,Equal> entries_;
     std::vector<Node*> active_;
     Node& insert(const Order&, Report, std::int64_t);
     void close(Node&) noexcept;
@@ -37,7 +47,9 @@ public:
     const ManagedOrder& submit(const Order&);
     bool apply(const Order&, Report, std::int64_t update_ms = 0);
     const ManagedOrder* find(std::string_view id) const;
-    const ManagedOrder& at(std::string_view id) const { return entries_.at(id)->entry; }
+    const ManagedOrder& at(std::string_view id) const { auto it=entries_.find(id);
+        if (it==entries_.end()) throw std::out_of_range("unknown client ID");
+        return it->second->entry; }
     std::size_t active_size() const noexcept { return active_.size(); }
     std::vector<Order> active() const;
     size_t size() const { return entries_.size(); }

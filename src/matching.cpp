@@ -202,7 +202,7 @@ Report MatchingEngine::ioc(const DepthBook& book, const Order& o) {
     return entry.report;
 }
 
-Report MatchingEngine::cancel(const std::string& id) {
+Report MatchingEngine::cancel(std::string_view id) {
     auto& entry = orders_.at(id);
     if (terminal(entry.report.state)) return entry.report;
     auto remove = [&](auto& levels) {

@@ -106,8 +106,8 @@ Request okx_request(const Market& m, Action action, const Order& o) {
     if (action == Action::account) return Request("/api/v5/account/balance");
     if (action == Action::mode) return Request("/api/v5/account/config");
     if (action == Action::query)
-        return Request("/api/v5/trade/order?instId=" + m.symbol + "&clOrdId=" + o.id);
-    json::object obj{{"instId", m.symbol}, {"clOrdId", o.id}};
+        return Request("/api/v5/trade/order?instId=" + m.symbol + "&clOrdId=" + std::string(o.id));
+    json::object obj{{"instId", m.symbol}, {"clOrdId", std::string_view(o.id)}};
     if (action == Action::cancel)
         return Request("/api/v5/trade/cancel-order", "POST", json::serialize(obj));
     obj["tdMode"] = m.traits().perpetual ? "cross" : "cash";

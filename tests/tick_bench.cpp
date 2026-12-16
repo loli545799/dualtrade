@@ -1,7 +1,9 @@
 #include "dualtrade/ws_orders.hpp"
 #include "ws_fixture.hpp"
 #include "count_allocations.hpp"
+#include <charconv>
 #include <sstream>
+#include <thread>
 using namespace dt;
 
 static void queue_test(){
@@ -30,9 +32,17 @@ static void queue_test(){
     if (os.str().find("segment=t0-t3 n=1")==std::string::npos) std::abort();
 }
 
-int main() {
+int main(int argc,char** argv) {
+    unsigned cold_ms=0;
+    if (argc!=1) {
+        if (argc!=3 || std::string_view(argv[1])!="--cold-ms") return 2;
+        std::string_view arg=argv[2];
+        auto end=arg.data()+arg.size();
+        auto [p,ec]=std::from_chars(arg.data(),end,cold_ms);
+        if (ec!=std::errc{} || p!=end || cold_ms>60000) return 2;
+    }
     queue_test();
-    constexpr unsigned repetitions=100000;
+    const unsigned repetitions=argc==1 ? 100000 : 200;
     Market m(Venue::okx_spot);
     auto rules=fixtures::filters(m.venue);
     ClientId id(fixtures::id);
@@ -50,8 +60,14 @@ int main() {
     for (int i=0;i<1024;++i) measure();
     log=LatencyLog(repetitions);
     Count allocations;
-    count(allocations,[&]{for (unsigned i=0;i<repetitions;++i) measure();});
+    count(allocations,[&]{
+        for (unsigned i=0;i<repetitions;++i) {
+            if (cold_ms) std::this_thread::sleep_for(std::chrono::milliseconds(cold_ms));
+            measure(); // t0 excludes the sleep and wake-up latency.
+        }
+    });
     if (allocations.calls || !hash || log.count()!=repetitions) std::abort();
+    if (argc!=1) std::cout<<"COLD sleep_ms="<<cold_ms<<" warmup=1024 samples="<<repetitions<<'\n';
     log.print(std::cout,m.symbol);
     std::cout<<"OFFLINE allocations="<<allocations.calls<<" hash="<<hash<<'\n';
 }

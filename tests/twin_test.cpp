@@ -1,0 +1,83 @@
+#include "twin.hpp"
+#include "fixtures.hpp"
+#include "count_allocations.hpp"
+#include <iostream>
+using namespace dt;
+#define CHECK(x) do { if (!(x)) throw std::runtime_error("twin assertion line "+std::to_string(__LINE__)); } while(false)
+int main(){
+    using namespace std::chrono_literals;
+    Market m(Venue::okx_spot);
+    Twin<Quote> bbo(2);
+    std::vector<std::uint64_t> received;
+    received.reserve(32);
+    auto emit=[&](const Quote& q,auto){received.push_back(q.sequence);return true;};
+    auto t=Clock::now();
+    auto frame=[&](unsigned i,unsigned seq){
+        auto raw=std::string(fixtures::okx_frame);
+        raw.replace(raw.find("345044271"),9,std::to_string(seq));
+        Quote q;
+        CHECK(try_quote(m,raw,q)==WireStatus::ok);
+        t+=1us;
+        return bbo.accept(i,q.sequence,{},false,t,q,emit);
+    };
+    CHECK(frame(0,10)==Merge::more && frame(1,10)==Merge::more);
+    frame(0,12);
+    frame(0,13);
+    CHECK(received.size()==1);
+    frame(1,11);
+    frame(1,12);
+    frame(1,12);
+    frame(1,13);
+    frame(1,18);
+    frame(0,17);
+    CHECK(bbo.drop(0,emit)==Merge::more);
+    frame(1,21);
+    frame(0,19);
+    frame(0,22);
+    CHECK((received==std::vector<std::uint64_t>{10,11,12,13,17,18,21,22}));
+    CHECK(bbo.stats.pairs==3 && bbo.stats.wins[0]==3);
+    CHECK(bbo.drop(0,emit)==Merge::more && bbo.drop(1,emit)==Merge::gap);
+    frame(0,2);
+    CHECK(received.back()==2);
+    Twin<BookPacket,4> books(2);
+    DepthBook book(m);
+    BookPacket packet{};
+    received.clear();
+    auto consume=[&](auto& data,auto){
+        auto status=book.try_levels(data.view(m));
+        CHECK(status==BookEvent::snapshot || status==BookEvent::change);
+        received.push_back(book.sequence());
+        return true;
+    };
+    auto update=[&](unsigned i,int prev,int seq) {
+        std::string raw=std::string(R"({"arg":{"channel":"books","instId":"BTC-USDT"},"action":")")+
+            (prev==-1?"snapshot":"update")+R"(","data":[{"prevSeqId":)"+std::to_string(prev)+
+            R"(,"seqId":)"+std::to_string(seq)+R"(,"ts":"10","bids":[["9","2","0","1"]],"asks":[["11","1","0","1"]]}]})";
+        CHECK(decode_book(m,raw,packet,Clock::now())==WireStatus::ok);
+        return books.accept(i,seq,prev<0?std::nullopt:std::optional<std::uint64_t>(prev),
+                            packet.snapshot,packet.received,packet,consume);
+    };
+    update(0,-1,4);
+    update(1,-1,4);
+    CHECK(update(0,9,12)==Merge::more && received.size()==1);
+    CHECK(update(1,4,9)==Merge::more);
+    CHECK(update(1,9,12)==Merge::more);
+    CHECK(books.drop(1,consume)==Merge::more);
+    update(0,12,17);
+    update(1,-1,15);
+    CHECK((received==std::vector<std::uint64_t>{4,9,12,17}));
+    CHECK(update(0,18,22)==Merge::more);
+    CHECK(update(1,18,22)==Merge::gap);
+    Twin<Quote> fast(2);
+    Count hot;
+    count(hot,[&]{
+        for (unsigned i=1;i<4000;i+=2) {
+            for (auto source:{0,1}) {
+                auto result=fast.accept(source,i,{},false,Clock::now(),Quote{},[](auto&,auto){return true;});
+                CHECK(result==Merge::more);
+            }
+        }
+    });
+    CHECK(!hot.calls && fast.stats.pairs==2000);
+    std::cout<<"PASS dual BBO and books overlap, missing links, reconnect, gap, zero allocations\n";
+}

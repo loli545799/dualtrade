@@ -2,6 +2,8 @@
 #include "ws_fixture.hpp"
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
+#include <barrier>
+#include <random>
 #include <iostream>
 
 namespace {
@@ -164,55 +166,118 @@ void budget() {
 struct Trace {
     std::vector<State> states;
     Fixed filled{};
+    unsigned attempts{};
     bool operator==(const Trace&) const=default;
 };
-auto replay(unsigned n) {
+
+struct ReplaySymbol {
+    Exchange api;
+    Gateway gateway;
+    Rules rules;
+    Trace& trace;
+    WsHooks hooks;
+    WsOrders router;
+    Quote tick;
+    Order order;
+    unsigned next{};
+    ReplaySymbol(const Market& m,Trace& events)
+        :api(m),gateway({api.m,api},fixtures::keys),rules(gateway.prepare()),trace(events),
+         router(gateway,[this](std::string){trace.states.push_back(State::unknown);}) {
+        hooks.order=[this](WsOrders&,const ManagedOrder& entry){
+            trace.states.push_back(entry.report.state);
+            trace.filled=entry.report.filled;
+        };
+    }
+    void event(unsigned step) {
+        CHECK(step==next++);
+        switch (step) {
+        case 0: router.receive(ws_fixture::subscribe(api.m),hooks); break;
+        case 1: tick=api.tick(); break;
+        case 2:
+            order=sample_order(api.m,rules,tick,ClientId(fixtures::id));
+            router.place(order,tick);
+            break;
+        case 3: router.receive(api.push(order,"live",0,1),hooks); break;
+        case 4: router.receive(api.push(order,"partially_filled",1,2),hooks); break;
+        case 5: router.receive(api.push(order,"live",0,1),hooks); break;
+        case 6: router.receive(api.push(order,"filled",order.size,3),hooks); break;
+        case 7: router.receive(api.push(order,"canceled",1,4),hooks); break;
+        default: CHECK(false);
+        }
+    }
+};
+
+auto replay(unsigned n,unsigned seed) {
+    // Each round has a single virtual admission time shared by all workers.
+    // Which symbol wins is intentionally unspecified. The time, amount and
+    // total count are deterministic. Six successful reports fit even if the
+    // consumer is descheduled throughout the test.
+    struct Round {std::chrono::milliseconds elapsed;Fixed amount;unsigned successes;};
+    static constexpr Round rounds[]{
+        {0ms,100*unit,1}, {199ms,100*unit,0}, {200ms,100*unit,1}, {399ms,50*unit,0},
+        {400ms,51*unit,0}, {401ms,50*unit,1}, {601ms,1,0}, {1000ms,unit,0}
+    };
     std::vector<Symbol> symbols;
     for (unsigned i=0;i<12;++i) symbols.push_back({Market(Venue::okx_spot,"SYM"+std::to_string(i)),1+i%3});
     std::array<Trace,12> result;
-    std::array<unsigned,4> counts{};
+    std::array<std::atomic<unsigned>,std::size(rounds)> wins{};
+    std::barrier clock_step(n);
+    std::array<unsigned,4> switches{};
     auto summary=run_workers(symbols,{n},[&](unsigned lane,auto ids,RiskLane& risk){
+        struct Leave {
+            std::barrier<>& barrier;
+            ~Leave() {barrier.arrive_and_drop();}
+        } leave{clock_step};
         boost::asio::io_context ctx(1);
-        for (auto index:ids) boost::asio::post(ctx,[&,index]{
-            ++counts[lane];
-            Exchange api(symbols[index].market);
-            Gateway g({api.m,api},fixtures::keys);
-            auto rules=g.prepare();
-            auto& trace=result[index];
-            WsHooks hooks;
-            hooks.order=[&](WsOrders&,const ManagedOrder& e){
-                trace.states.push_back(e.report.state);
-                trace.filled=e.report.filled;
-            };
-            WsOrders ws(g,[&](std::string){trace.states.push_back(State::unknown);});
-            ws.receive(ws_fixture::subscribe(api.m),hooks);
-            auto tick=api.tick();
-            auto o=sample_order(api.m,rules,tick,ClientId(fixtures::id));
-            ws.place(o,tick);
-            auto frame=[&](std::string state,Fixed filled,int ts){
-                ws.receive(api.push(o,state,filled,ts),hooks);
-            };
-            frame("live",0,1);
-            frame("partially_filled",1,2);
-            frame("live",0,1);
-            frame("filled",o.size,3);
-            frame("canceled",1,4);
-            CHECK((trace.states==std::vector<State>{State::unknown,State::live,State::partial,State::filled}));
-            CHECK(g.orders().at(o.id).report.state==State::filled && trace.filled==o.size);
-            // All workers try to claim the same rate slot.
-            if (risk.admit(index,unit,Clock::time_point{}+1s)) risk.settle(index,unit,State::filled);
-        });
+        std::array<std::unique_ptr<ReplaySymbol>,12> sessions;
+        for (auto id:ids) sessions[id]=std::make_unique<ReplaySymbol>(symbols[id].market,result[id]);
+        std::mt19937 rng(seed+lane);
+        std::vector<unsigned> sequence;
+        for (auto id:ids) sequence.insert(sequence.end(),std::size(rounds),id);
+        std::shuffle(sequence.begin(),sequence.end(),rng);
+        std::array<unsigned,12> cursor{};
+        std::vector<unsigned> contenders(ids.begin(),ids.end());
+        unsigned last=12;
+        for (unsigned r=0;r<std::size(rounds);++r) {
+            for (unsigned k=0;k<ids.size();++k) {
+                const auto id=sequence[r*ids.size()+k];
+                boost::asio::post(ctx,[&,id,step=cursor[id]++]{
+                    if (id!=last) ++switches[lane];
+                    last=id;
+                    sessions[id]->event(step);
+                });
+            }
+            std::shuffle(contenders.begin(),contenders.end(),rng);
+            for (auto id:contenders) boost::asio::post(ctx,[&,id,r]{
+                ++result[id].attempts;
+                auto when=Clock::time_point{}+1s+rounds[r].elapsed;
+                if (risk.admit(id,rounds[r].amount,when)) {
+                    ++wins[r];
+                    risk.settle(id,rounds[r].amount,State::filled);
+                }
+            });
+            boost::asio::post(ctx,[&]{clock_step.arrive_and_wait();});
+        }
         ctx.run();
+        for (auto id:ids) {
+            auto& s=*sessions[id];
+            CHECK(s.next==std::size(rounds) && s.trace.attempts==std::size(rounds));
+            CHECK((s.trace.states==std::vector<State>{State::unknown,State::live,State::partial,State::filled}));
+            CHECK(s.gateway.orders().at(s.order.id).report.state==State::filled && s.trace.filled==s.order.size);
+        }
     });
-    for (unsigned i=0;i<n;++i) CHECK(counts[i]);
-    CHECK(summary.reservations==1 && summary.closed==1 && summary.charged==unit);
+    for (unsigned i=0;i<n;++i) CHECK(switches[i]>1);
+    for (unsigned r=0;r<std::size(rounds);++r) CHECK(wins[r]==rounds[r].successes);
+    CHECK(summary.reservations==3 && summary.closed==3 && summary.charged==demo_cap);
     return result;
 }
 }
 int main(){
     budget();
     for (unsigned i=0;i<6;++i) fault(i);
-    auto expected=replay(1);
-    for (unsigned i=0;i<10;++i) CHECK(replay(3)==expected);
-    std::cout<<"PASS 12 symbols, 1 vs 3 workers, 6 recovery cases, risk backpressure\n";
+    constexpr unsigned seed=0x4171;
+    auto expected=replay(1,seed);
+    for (unsigned i=0;i<10;++i) CHECK(replay(3,seed+i)==expected);
+    std::cout<<"PASS 12 symbols interleaved, 1 vs 3 workers, 6 recovery cases, "
+             <<"96 risk attempts/run, 3 admitted, 250 USDT, backpressure\n";
 }

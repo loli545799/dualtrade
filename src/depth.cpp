@@ -1,6 +1,6 @@
 #include "dualtrade/depth.hpp"
 #include "dualtrade/builtin.hpp"
-#include "json.hpp"
+#include "wire.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,22 +22,19 @@ FrameScratch& scratch() {
     return *buffer;
 }
 
-json::value parse_feed(std::string_view frame, json::static_resource& arena, FrameScratch& memory) {
+WireStatus parse_feed(std::string_view frame,json::monotonic_resource& arena,FrameScratch& memory,
+                      json::value& root,const Market& m,std::string_view channel) {
     json::parser parser({}, {}, memory.parser);
     parser.reset(&arena);
-    parser.write(frame);
-    return parser.release();
-}
-
-bool control(const json::value& root, const Market& m, std::string_view channel) {
-    if (auto* e = root.as_object().if_contains("event")) {
-        if (e->as_string() == "notice") return true;
-        require(e->as_string() == "subscribe", "OKX feed subscription rejected");
-    }
-    const auto& arg = root.at("arg");
-    require(str(arg, "instId") == m.symbol && str(arg, "channel") == channel,
-            "unexpected feed channel or instrument");
-    return root.as_object().contains("event");
+    boost::system::error_code ec;
+    parser.write(frame,ec);
+    if (ec || !okx(m)) return WireStatus::malformed;
+    root=parser.release();
+    auto event=wire::field(root,"event");
+    if (wire::text(event)=="notice") return WireStatus::control;
+    if (!wire::matches(root,m,channel)) return WireStatus::malformed;
+    if (!event) return WireStatus::ok;
+    return wire::text(event)=="subscribe" ? WireStatus::control : WireStatus::malformed;
 }
 
 auto locate(auto& levels, Side side, Fixed price) {
@@ -46,38 +43,24 @@ auto locate(auto& levels, Side side, Fixed price) {
     });
 }
 
-Level parse_level(Level level, bool snapshot) {
-    require(level.price>0 && level.size>=0 && (!snapshot || level.size>0), "invalid depth level");
-    return level;
-}
-
-Level parse_level(const json::value& value, bool snapshot) {
-    const auto& row = value.as_array();
-    const Fixed px = decimal(row.at(0).as_string());
-    const Fixed qty = decimal(row.at(1).as_string());
-    auto count = integer(row.at(3));
-    require(px > 0 && count >= 0 && count <= UINT32_MAX && (!snapshot || qty > 0),
-            "invalid depth level");
-    return {px,qty,static_cast<std::uint32_t>(count)};
-}
-
 bool better(Side side, Fixed a, Fixed b) {
     return side==Side::buy ? a>b : a<b;
 }
 
-void apply_one(std::vector<Level>& levels, Level level, Side side, bool snapshot) {
+bool apply_one(std::vector<Level>& levels, Level level, Side side, bool snapshot) {
     if (levels.empty() || better(side,levels.back().price,level.price)) {
         if (level.size) levels.push_back(level);
-        return;
+        return true;
     }
     auto it=levels.front().price==level.price ? levels.begin() : locate(levels,side,level.price);
     if (it!=levels.end() && it->price==level.price) {
-        require(!snapshot, "duplicate snapshot price");
+        if (snapshot) return false;
         if (!level.size) levels.erase(it);
         else *it=level;
     } else if (level.size) {
         levels.insert(it,level);
     }
+    return true;
 }
 
 // Preserve the last write at each price without applying hundreds of
@@ -104,7 +87,7 @@ void patch_many(std::vector<Level>& levels, const auto& rows, Side side) {
     bool sorted=true;
     // Even a row below our depth cap can invalidate the entire frame.
     for (std::size_t i=0; i<rows.size(); ++i) {
-        changes[i]=parse_level(rows[i],false);
+        changes[i]=rows[i];
         if (i && !better(side,changes[i-1].price,changes[i].price)) sorted=false;
     }
     if (!sorted && rows.size()<64) {
@@ -128,12 +111,15 @@ void patch_many(std::vector<Level>& levels, const auto& rows, Side side) {
     levels.assign(result.begin(),result.begin()+out);
 }
 
-void patch(std::vector<Level>& levels, const auto& rows, Side side, bool snapshot) {
-    require(rows.size() <= DepthBook::capacity * 2, "oversized book change");
+bool patch(std::vector<Level>& levels,std::span<const Level> rows,Side side,bool snapshot) {
+    if (rows.size()>DepthBook::capacity*2) return false;
+    for (const auto& v:rows)
+        if (v.price<=0 || v.size<0 || (snapshot && !v.size)) return false;
     if (!snapshot && rows.size()>=32) patch_many(levels,rows,side);
-    else for (const auto& value:rows) apply_one(levels,parse_level(value,snapshot),side,snapshot);
+    else for (const auto& v:rows) if (!apply_one(levels,v,side,snapshot)) return false;
     // Trim only after processing all deletions in this frame.
     if (levels.size() > DepthBook::capacity) levels.resize(DepthBook::capacity);
+    return true;
 }
 } // namespace
 
@@ -151,63 +137,79 @@ void DepthBook::reset() {
     last_ = BookEvent::control;
 }
 
-BookEvent DepthBook::apply(std::string_view frame) try {
-    require(okx(market_), "raw books frames require an OKX market");
-    if (frame == "pong") return BookEvent::control;
-    const auto received = Clock::now();
+WireStatus decode_book(const Market& m,std::string_view frame,BookPacket& result,Clock::time_point start) {
+    if (!okx(m)) return WireStatus::malformed;
+    if (frame=="pong") return WireStatus::control;
     auto& memory=scratch();
-    json::static_resource arena(memory.values);
-    auto root=parse_feed(frame,arena,memory);
-    if (control(root, market_, "books")) return BookEvent::control;
-    const auto& row = only_row(root);
-    const bool snapshot = str(root,"action") == "snapshot";
-    require(snapshot || str(root,"action") == "update", "unknown book action");
-    const auto prev = integer(row.at("prevSeqId"));
-    const auto next = integer(row.at("seqId"));
-    const auto ts = integer(row.at("ts"));
-    const auto& bids = row.at("bids").as_array();
-    const auto& asks = row.at("asks").as_array();
-    return commit(snapshot,prev,next,ts,bids,asks,received);
-} catch (...) {
-    reset();
-    throw;
+    json::monotonic_resource arena(memory.values);
+    json::value root(&arena);
+    auto code=parse_feed(frame,arena,memory,root,m,"books");
+    if (code!=WireStatus::ok) return code;
+    auto row=wire::single(root);
+    auto action=wire::text(root,"action");
+    result.received=start;
+    result.snapshot=action=="snapshot";
+    if (!row || (!result.snapshot && action!="update") ||
+        !wire::integer(wire::field(*row,"prevSeqId"),result.prev) ||
+        !wire::integer(wire::field(*row,"seqId"),result.next) || result.next<0 ||
+        !wire::integer(wire::field(*row,"ts"),result.ts) || result.ts<=0 ||
+        (result.snapshot ? result.prev!=-1 : result.prev<0)) return WireStatus::malformed;
+    auto levels=[&](auto& dest,std::size_t& size,std::string_view key) {
+        auto rows=wire::array(*row,key);
+        if (!rows || rows->size()>dest.size()) return false;
+        size=0;
+        for (const auto& value:*rows) {
+            auto r=value.if_array();
+            auto& level=dest[size++];
+            if (!r || r->size()<4 || !wire::amount(wire::text(&(*r)[0]),level.price) || !level.price ||
+                !wire::amount(wire::text(&(*r)[1]),level.size) || (result.snapshot && !level.size) ||
+                !wire::integer(&(*r)[3],level.orders)) return false;
+        }
+        return true;
+    };
+    if (!levels(result.bids,result.nb,"bids") || !levels(result.asks,result.na,"asks") ||
+        (result.prev==result.next && (result.nb || result.na))) return WireStatus::malformed;
+    return WireStatus::ok;
 }
 
-BookEvent DepthBook::apply_levels(const BookUpdate& update) try {
-    require(market_.same_instrument(update.market), "depth instrument mismatch");
-    require(update.received!=Clock::time_point{} && update.received<=Clock::now(), "invalid receive time");
-    return commit(update.snapshot,update.previous,update.next,update.timestamp,
-                  update.bids,update.asks,update.received);
-} catch (...) {
-    reset();
-    throw;
+static BookEvent checked(BookEvent result) {
+    if (result==BookEvent::gap) throw SequenceGap("books sequence gap, new snapshot required");
+    require(result!=BookEvent::malformed,"invalid book data");
+    return result;
+}
+BookEvent DepthBook::apply(std::string_view frame) { return checked(try_apply(frame)); }
+
+BookEvent DepthBook::try_apply(std::string_view frame) {
+    BookPacket packet;
+    auto status=decode_book(market_,frame,packet,Clock::now());
+    if (status==WireStatus::control) return BookEvent::control;
+    if (status!=WireStatus::ok) {reset(); return BookEvent::malformed;}
+    return try_levels(packet.view(market_));
 }
 
-template<class Rows>
-BookEvent DepthBook::commit(bool snapshot, std::int64_t prev, std::int64_t next, std::int64_t ts,
-                            const Rows& bids, const Rows& asks, Clock::time_point received) {
-    require(next >= 0 && ts > 0, "invalid book timestamp or sequence");
-    if (snapshot) {
-        require(prev == -1, "invalid snapshot predecessor");
+BookEvent DepthBook::apply_levels(const BookUpdate& u) {return checked(try_levels(u));}
+
+BookEvent DepthBook::try_levels(const BookUpdate& u) {
+    auto bad=[&] {reset(); return BookEvent::malformed;};
+    if (!market_.same_instrument(u.market) || u.received==Clock::time_point{} || u.received>Clock::now() ||
+        u.next<0 || u.timestamp<=0) return bad();
+    if (u.snapshot) {
+        if (u.previous!=-1) return bad();
         reset();
     } else {
-        // OKX may reset the sequence downward on maintenance. The link to the
-        // previous frame is authoritative. The old checksum field is retired.
-        if (!ready() || prev != seq_) throw SequenceGap("books sequence gap, new snapshot required");
-        if (next == prev) {
-            require(bids.empty() && asks.empty(), "unexpected duplicate depth change");
+        if (!ready() || u.previous!=seq_) { reset(); return BookEvent::gap; }
+        if (u.next==u.previous) {
+            if (!u.bids.empty() || !u.asks.empty()) return bad();
             return BookEvent::heartbeat;
         }
     }
-    patch(bids_, bids, Side::buy, snapshot);
-    patch(asks_, asks, Side::sell, snapshot);
-    require(!bids_.empty() && !asks_.empty() && bids_.front().price < asks_.front().price,
-            "invalid or crossed depth");
-    seq_ = next;
-    timestamp_ = ts;
-    received_ = received;
+    if (!patch(bids_,u.bids,Side::buy,u.snapshot) || !patch(asks_,u.asks,Side::sell,u.snapshot) ||
+        bids_.empty() || asks_.empty() || bids_.front().price>=asks_.front().price) return bad();
+    seq_=u.next;
+    timestamp_=u.timestamp;
+    received_=u.received;
     ++revision_;
-    last_=snapshot ? BookEvent::snapshot : BookEvent::change;
+    last_=u.snapshot ? BookEvent::snapshot : BookEvent::change;
     return last_;
 }
 
@@ -229,34 +231,48 @@ TradeTape::TradeTape(Market m) : market_(std::move(m)) {
     batch_.reserve(16);
 }
 std::span<const Trade> TradeTape::apply(std::string_view frame) {
+    std::span<const Trade> result;
+    require(try_apply(frame,result)!=WireStatus::malformed,"invalid trades");
+    return result;
+}
+
+WireStatus TradeTape::try_apply(std::string_view frame,std::span<const Trade>& out) {
+    out={};
     batch_.clear();
-    if (frame == "pong") return {};
+    if (frame=="pong") return WireStatus::control;
     auto& memory=scratch();
-    json::static_resource arena(memory.values);
-    auto root=parse_feed(frame,arena,memory);
-    if (control(root, market_, "trades-all")) return {};
-    for (const auto& row : root.at("data").as_array()) {
-        require(str(row, "instId") == market_.symbol, "wrong trade instrument");
-        auto side = str(row, "side");
-        require(side == "buy" || side == "sell", "invalid taker side");
-        Trade t{integer(row.at("tradeId")), integer(row.at("ts")), side=="buy" ? Side::buy : Side::sell,
-                number(row,"px"), number(row,"sz"), market_.key()};
-        require(t.id > 0 && t.timestamp > 0 && t.price > 0 && t.size > 0, "invalid trade");
-        if (t.id > last_) batch_.push_back(t);
+    json::monotonic_resource arena(memory.values);
+    json::value root(&arena);
+    auto code=parse_feed(frame,arena,memory,root,market_,"trades-all");
+    if (code!=WireStatus::ok) return code;
+    auto rows=wire::array(root,"data");
+    if (!rows) return WireStatus::malformed;
+    for (const auto& row:*rows) {
+        auto side=wire::text(row,"side");
+        Trade t{};
+        t.source=market_.key();
+        t.taker=side=="buy" ? Side::buy : Side::sell;
+        if (wire::text(row,"instId")!=market_.symbol || (side!="buy" && side!="sell") ||
+            !wire::integer(wire::field(row,"tradeId"),t.id) || t.id<=0 ||
+            !wire::integer(wire::field(row,"ts"),t.timestamp) || t.timestamp<=0 ||
+            !wire::amount(wire::text(row,"px"),t.price) || !t.price ||
+            !wire::amount(wire::text(row,"sz"),t.size) || !t.size) return WireStatus::malformed;
+        if (t.id>last_) batch_.push_back(t);
     }
-    if (batch_.size()<=1) {
-        if (!batch_.empty()) last_=batch_.front().id;
-        return batch_;
+    bool conflict=false;
+    if (batch_.size()>1) {
+        std::sort(batch_.begin(),batch_.end(),[](auto& x,auto& y){return x.id<y.id;});
+        auto end=std::unique(batch_.begin(),batch_.end(),[&](const auto& x,const auto& y){
+            if (x.id!=y.id) return false;
+            if (x.timestamp!=y.timestamp || x.taker!=y.taker || x.price!=y.price || x.size!=y.size)
+                conflict=true;
+            return true;
+        });
+        if (conflict) return WireStatus::malformed;
+        batch_.erase(end,batch_.end());
     }
-    std::sort(batch_.begin(), batch_.end(), [](auto& x, auto& y) { return x.id < y.id; });
-    auto end = std::unique(batch_.begin(), batch_.end(), [](const auto& x, const auto& y) {
-        if (x.id!=y.id) return false;
-        require(x.timestamp==y.timestamp && x.taker==y.taker && x.price==y.price && x.size==y.size,
-                "conflicting duplicate trade");
-        return true;
-    });
-    batch_.erase(end, batch_.end());
-    if (!batch_.empty()) last_ = batch_.back().id;
-    return batch_;
+    if (!batch_.empty()) last_=batch_.back().id;
+    out=batch_;
+    return WireStatus::ok;
 }
 } // namespace dt

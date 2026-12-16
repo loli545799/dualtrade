@@ -8,6 +8,7 @@ enum class Side { buy, sell };
 enum class Action { place, query, cancel, account, mode, pending, positions };
 enum class State { unknown, accepted, live, partial, filled, canceled, expired, rejected };
 std::string_view name(State);
+std::optional<State> try_state(std::string_view);
 State parse_state(std::string_view);
 bool terminal(State);
 using ClientId = boost::static_string<26>;

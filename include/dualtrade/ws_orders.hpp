@@ -119,6 +119,7 @@ public:
     void cancel(std::string_view id);
     // Explicit only. Each order occupies a request slot. One batch per session in flight.
     void cancel_batch(std::span<const std::string_view> ids);
+    WireStatus try_receive(std::string_view message,const WsHooks&);
     void receive(std::string_view message, const WsHooks&);
     // One executor, one account, one instrument. A failed write is never replayed.
     static void run(Gateway&, const WsHooks&, std::chrono::seconds timeout);

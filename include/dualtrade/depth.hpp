@@ -15,7 +15,7 @@ struct Trade {
     InstrumentKey source{};
 };
 struct SequenceGap : std::runtime_error { using std::runtime_error::runtime_error; };
-enum class BookEvent { control, snapshot, change, heartbeat };
+enum class BookEvent { control, snapshot, change, heartbeat, gap, malformed };
 
 // Views are borrowed only for this call and must not alias this book.
 // An adapter must validate the wire
@@ -36,13 +36,13 @@ class DepthBook {
     Clock::time_point received_{};
     std::uint64_t revision_{};
     BookEvent last_{BookEvent::control};
-    template<class Rows>
-    BookEvent commit(bool, std::int64_t, std::int64_t, std::int64_t, const Rows&, const Rows&,
-                     Clock::time_point);
+
 public:
     static constexpr size_t capacity = 400;
     explicit DepthBook(Market);
     void reset();
+    BookEvent try_apply(std::string_view frame);
+    BookEvent try_levels(const BookUpdate&);
     BookEvent apply(std::string_view frame);
     BookEvent apply_levels(const BookUpdate&);
     std::uint64_t revision() const noexcept { return revision_; }
@@ -58,6 +58,19 @@ public:
     Fixed size_at(Side resting, Fixed price) const;
 };
 
+// Owning storage is only copied when a preceding link is still missing.
+struct BookPacket {
+    bool snapshot;
+    std::int64_t prev,next,ts;
+    Clock::time_point received;
+    std::array<Level,DepthBook::capacity*2> bids,asks;
+    std::size_t nb,na;
+    BookUpdate view(const Market& m) const {
+        return {m,snapshot,prev,next,ts,{bids.data(),nb},{asks.data(),na},received};
+    }
+};
+WireStatus decode_book(const Market&,std::string_view,BookPacket&,Clock::time_point);
+
 // The business WebSocket supplies individual executions, including those
 // with the same timestamp. Keep a trade watermark across WS reconnects.
 class TradeTape {
@@ -66,6 +79,7 @@ class TradeTape {
     std::vector<Trade> batch_;
 public:
     explicit TradeTape(Market);
+    WireStatus try_apply(std::string_view,std::span<const Trade>&);
     std::span<const Trade> apply(std::string_view frame);
 };
 

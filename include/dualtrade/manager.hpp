@@ -45,6 +45,8 @@ public:
     OrderManager& operator=(OrderManager&&) = default;
     void reserve(std::size_t orders, std::size_t working);
     const ManagedOrder& submit(const Order&);
+    // nullopt is invalid input, false means a duplicate or an older report.
+    std::optional<bool> try_apply(const Order&, Report, std::int64_t update_ms = 0);
     bool apply(const Order&, Report, std::int64_t update_ms = 0);
     const ManagedOrder* find(std::string_view id) const;
     const ManagedOrder& at(std::string_view id) const { auto it=entries_.find(id);
@@ -57,7 +59,7 @@ public:
 
 std::string okx_ws_login(const Keys&, std::int64_t timestamp_ms);
 bool login_ok(std::string_view);
-enum class OrderEvent { subscribe, notice, update };
+enum class OrderEvent { subscribe, notice, update, malformed };
 using OnOrder = std::function<void(const ManagedOrder&)>;
 OrderEvent apply_order_frame(const Market&, OrderManager&, std::string_view, const OnOrder&);
 void apply_pending(const Market&, OrderManager&, const Reply&, const OnOrder&);

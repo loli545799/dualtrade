@@ -75,13 +75,17 @@ bool terminal(State s) {
     return s == State::filled || s == State::canceled || s == State::expired || s == State::rejected;
 }
 
-State parse_state(std::string_view s) {
+std::optional<State> try_state(std::string_view s) {
     if (s == "NEW" || s == "live") return State::live;
     if (s == "PARTIALLY_FILLED" || s == "partially_filled") return State::partial;
     if (s == "FILLED" || s == "filled") return State::filled;
     if (s == "CANCELED" || s == "canceled" || s == "mmp_canceled") return State::canceled;
     if (s == "EXPIRED" || s == "EXPIRED_IN_MATCH") return State::expired;
     if (s == "REJECTED") return State::rejected;
+    return {};
+}
+State parse_state(std::string_view s) {
+    if (auto state=try_state(s)) return *state;
     throw ApiError("unrecognized order state");
 }
 

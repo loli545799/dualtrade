@@ -64,20 +64,26 @@ std::vector<Order> OrderManager::active() const {
 }
 
 bool OrderManager::apply(const Order& o, Report next, std::int64_t time) {
-    check_id(o.id);
+    auto result=try_apply(o,next,time);
+    require(result.has_value(),"invalid order update");
+    return *result;
+}
+
+std::optional<bool> OrderManager::try_apply(const Order& o, Report next, std::int64_t time) {
+    if (!valid_id(o.id)) return {};
     auto it = entries_.find(o.id);
     auto* old = it == entries_.end() ? nullptr : &it->second->entry;
     if (old && old->order.size && o.size)
         require(o.side == old->order.side && o.price == old->order.price && o.size == old->order.size,
                 "conflicting order details");
     const Fixed size = old && old->order.size ? old->order.size : o.size;
-    require(next.filled >= 0 && (!size || next.filled <= size), "invalid cumulative fill");
+    if (!(next.filled >= 0 && (!size || next.filled <= size))) return {};
     if (next.state == State::filled)
-        require(next.filled && (!size || size == next.filled), "incomplete filled order");
+        if (!(next.filled && (!size || size == next.filled))) return {};
     if (next.state == State::partial)
-        require(next.filled && (!size || next.filled < size), "invalid partial fill");
+        if (!(next.filled && (!size || next.filled < size))) return {};
     if (next.state == State::live || next.state == State::accepted || next.state == State::rejected)
-        require(!next.filled, "unexpected fill for order state");
+        if (!(!next.filled)) return {};
     if (!old) {
         insert(o, next, time);
         return true;

@@ -2,6 +2,7 @@
 #include "dualtrade/builtin.hpp"
 #include "digits.hpp"
 #include "okx_json.hpp"
+#include "wire.hpp"
 #include <algorithm>
 
 namespace dt {
@@ -16,31 +17,33 @@ struct BatchResult {
 };
 
 // No notifications or request removal until the complete set is correlated.
-BatchResult batch_result(const json::value& root, std::span<const std::string_view> ids) {
-    require(str(root, "op") == "batch-cancel-orders", "wrong WS batch operation");
-    const auto code = integer(root.at("code"));
+std::optional<BatchResult> batch_result(const json::value& root, std::span<const std::string_view> ids) {
+    std::int64_t code;
+    if (wire::text(root,"op")!="batch-cancel-orders" || !wire::integer(wire::field(root,"code"),code))
+        return {};
     if (code != 0 && code != 1 && code != 2) throw_okx_error(code);
-    const auto& rows = root.at("data").as_array();
-    require(rows.size() == ids.size(), "incomplete WS batch response");
+    const auto rows=wire::array(root,"data");
+    if (!rows || rows->size()!=ids.size()) return {};
     BatchResult result;
     std::array<bool, ws_cancel_limit> seen{};
     std::size_t failed = 0;
-    for (const auto& row : rows) {
-        auto found = std::find(ids.begin(), ids.end(), str(row, "clOrdId"));
-        require(found != ids.end(), "unknown WS batch order");
+    for (const auto& row : *rows) {
+        auto found = std::find(ids.begin(), ids.end(), wire::text(row, "clOrdId"));
+        if (found==ids.end()) return {};
         const auto i = found - ids.begin();
-        require(!seen[i], "duplicate WS batch result");
+        if (seen[i]) return {};
         seen[i] = true;
-        const auto status = integer(row.at("sCode"));
+        std::int64_t status;
+        if (!wire::integer(wire::field(row,"sCode"),status)) return {};
         result.codes[i] = status;
         if (status) {
             ++failed;
             if (!result.error || status == 50011 || status == 50061) result.error = status;
         } else {
-            require(str(row, "sCode") == "0" && !str(row, "ordId").empty(), "invalid WS batch success");
+            if (wire::text(row,"sCode")!="0" || wire::text(row,"ordId").empty()) return {};
         }
     }
-    require(code == (!failed ? 0 : failed == ids.size() ? 1 : 2), "inconsistent WS batch results");
+    if (code!=(!failed ? 0 : failed==ids.size() ? 1 : 2)) return {};
     return result;
 }
 } // namespace
@@ -256,72 +259,79 @@ void WsOrders::ack(const WsHooks& hooks, Action action, std::string_view id,
     // Keep owning WsAck semantics, including for reentrant callbacks.
     WsAck result{action, std::move(spare_id_), in, out};
     result.id.assign(id);
-    hooks.ack(*this, result);
+    if (hooks.ack) hooks.ack(*this, result);
     spare_id_ = std::move(result.id);
 }
 
-void WsOrders::receive(std::string_view message, const WsHooks& hooks) try {
+void WsOrders::receive(std::string_view message, const WsHooks& hooks) {
+    if (try_receive(message,hooks)==WireStatus::malformed) throw ApiError("invalid WS message");
+}
+
+WireStatus WsOrders::try_receive(std::string_view message,const WsHooks& hooks) try {
     if (Clock::now() >= next_deadline()) throw ApiError("WS response timeout");
-    // Lifetime is one call, including nested callbacks. Larger pushes can spill
-    // to the upstream allocator without retrying any application callbacks.
+    auto bad=[&] {gateway_.recovery_required_=true; return WireStatus::malformed;};
     unsigned char scratch[32768];
     json::monotonic_resource arena(scratch);
-    auto root = json::parse(message, &arena);
-    if (auto* event = root.as_object().if_contains("event"); event && event->as_string() == "error")
-        throw_okx_error(integer(root.at("code")));
-    if (!root.as_object().contains("op")) {
+    boost::system::error_code ec;
+    auto root=json::parse(message,ec,&arena);
+    if (ec || !root.is_object()) return bad();
+    std::int64_t code;
+    if (wire::text(root,"event")=="error") {
+        if (!wire::integer(wire::field(root,"code"),code)) return bad();
+        throw_okx_error(code);
+    }
+    if (!wire::field(root,"op")) {
         Order temp;
-        const auto event = apply_order_message(gateway_.api_.market, gateway_.orders_, root,
-            [&](const ManagedOrder& entry) { hooks.order(*this, entry); }, temp);
-        if (event == OrderEvent::subscribe) subscribed_ = true;
-        return;
+        auto event=apply_order_message(gateway_.api_.market,gateway_.orders_,root,
+            [&](const ManagedOrder& entry){if (hooks.order) hooks.order(*this,entry);},temp);
+        if (event==OrderEvent::malformed) return bad();
+        if (event==OrderEvent::subscribe) subscribed_=true;
+        return WireStatus::ok;
     }
-    const auto req = str(root,"id");
-    if (batch_.count && req == std::string_view(batch_.request.data(), batch_.request.size())) {
-        const auto completed = batch_;
-        const auto ids = std::span(completed.ids).first(completed.count);
-        auto result = batch_result(root, ids);
-        auto* in = root.as_object().if_contains("inTime");
-        auto* out = root.as_object().if_contains("outTime");
-        const auto received = in ? integer(*in) : 0;
-        const auto sent = out ? integer(*out) : 0;
+    auto req=wire::text(root,"id");
+    auto in=wire::field(root,"inTime"),out=wire::field(root,"outTime");
+    std::int64_t received=0,sent=0;
+    if (req.empty() || (in && !wire::integer(in,received)) || (out && !wire::integer(out,sent)) ||
+        !wire::integer(wire::field(root,"code"),code)) return bad();
+    if (batch_.count && req==std::string_view(batch_.request.data(),batch_.request.size())) {
+        const auto completed=batch_;
+        const auto ids=std::span(completed.ids).first(completed.count);
+        auto result=batch_result(root,ids);
+        if (!result) return bad();
         pending_.finish_batch();
-        batch_.count = 0;
-        if (result.error) gateway_.recovery_required_ = true;
-        for (std::size_t i = 0; i < ids.size(); ++i) {
-            if (!result.codes[i]) ack(hooks, Action::cancel, ids[i], received, sent);
-            else if (hooks.cancel_error) hooks.cancel_error(*this, ids[i], result.codes[i]);
+        batch_.count=0;
+        if (result->error) gateway_.recovery_required_=true;
+        for (std::size_t i=0;i<ids.size();++i) {
+            if (!result->codes[i]) ack(hooks,Action::cancel,ids[i],received,sent);
+            else if (hooks.cancel_error) hooks.cancel_error(*this,ids[i],result->codes[i]);
         }
-        if (result.error) throw_okx_error(result.error);
-        return;
+        if (result->error) throw_okx_error(result->error);
+        return WireStatus::ok;
     }
-    if (!pending_.contains(req)) return; // An already handled response.
-    const auto action = req.front() == 'p' ? Action::place : Action::cancel;
-    require(str(root, "op") == operation(action), "wrong WS response operation");
-    const auto id = req.substr(1);
-    auto& entry = gateway_.orders_.at(id);
-    try {
-        validate_okx_ack(root, id);
-    } catch (const Refused&) {
-        // An error on a cancel must never close the order. A conflicting live
-        // update or missing correlation also requires REST reconciliation.
-        auto* rows = root.as_object().if_contains("data");
-        if (action == Action::place && entry.report.state == State::unknown &&
-            rows && rows->is_array() && rows->as_array().size() == 1 &&
-            rows->at(0).is_object() && rows->at(0).as_object().contains("clOrdId") &&
-            str(rows->at(0), "clOrdId") == id) {
-            gateway_.orders_.apply(entry.order, {State::rejected, 0});
+    if (!pending_.contains(req)) return WireStatus::control;
+    const auto action=req.front()=='p' ? Action::place : Action::cancel;
+    const auto id=req.substr(1);
+    if (wire::text(root,"op")!=operation(action)) return bad();
+    if (code==50011 || code==50061) throw_okx_error(code);
+    auto row=wire::single(root);
+    std::int64_t status;
+    if (!row || wire::text(*row,"clOrdId")!=id || !wire::integer(wire::field(*row,"sCode"),status))
+        return bad();
+    auto& entry=gateway_.orders_.at(id);
+    if (code || status) {
+        // Only a correlated refusal can close an unknown placement.
+        auto error=(code==51008 || code==51000 || !status) ? code : status;
+        if ((error==51008 || error==51000) && action==Action::place && entry.report.state==State::unknown) {
+            gateway_.orders_.apply(entry.order,{State::rejected,0});
             pending_.finish(req);
         }
-        throw;
+        throw_okx_error(error);
     }
-    auto in = root.as_object().if_contains("inTime");
-    auto out = root.as_object().if_contains("outTime");
-    const auto received = in ? integer(*in) : 0;
-    const auto sent = out ? integer(*out) : 0;
+    if (wire::text(*row,"sCode")!="0" || wire::text(*row,"ordId").empty()) return bad();
     pending_.finish(req);
-    if (action == Action::place) gateway_.orders_.apply(entry.order, {State::accepted, 0});
-    ack(hooks, action, id, received, sent);
+    if (action==Action::place) gateway_.orders_.apply(entry.order,{State::accepted,0});
+    ack(hooks,action,id,received,sent);
+    return WireStatus::ok;
 } catch (...) {
     // Applies to custom executors as well as the built-in network session.
     // Targeted cancellation remains possible while new placement is paused.

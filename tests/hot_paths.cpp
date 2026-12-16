@@ -22,6 +22,10 @@ template<class F> void sample(std::string_view label, F body) {
         hash+=body(i);
         times[i]=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
     }
+#ifdef DT_ENFORCE
+    if (label.ends_with("_bad") && hash!=n+768) throw std::runtime_error("malformed frame accepted");
+    if (alloc.calls) throw std::runtime_error("unexpected hot path allocations");
+#endif
     std::sort(times.begin(),times.end());
     std::cout<<label<<" n="<<n<<" p50_ns="<<times[n/2-1]<<" p99_ns="<<times[n*99/100-1]
              <<" hash="<<hash<<" alloc512="<<alloc.calls<<'\n';
@@ -89,6 +93,40 @@ int main() {
         return 0;
 #endif
     });
+#if defined(DT_EXTRA) || defined(DT_ENFORCE)
+    DepthBook book(mock.m);
+    TradeTape tape(mock.m);
+    constexpr auto bad_depth=R"({"arg":{"instId":"BTC-USDT","channel":"books"},"action":"snapshot","data":[{"ts":"1234","seqId":1,"prevSeqId":-1,"bids":[["4","x","0","0"]],"asks":[]}]})";
+    constexpr auto bad_print=R"({"arg":{"instId":"BTC-USDT","channel":"trades-all"},"data":[{"instId":"BTC-USDT","tradeId":"42","side":"buy","ts":"1","px":"1","sz":"1e2"}]})";
+    auto bad_push=R"({"arg":{"instId":"BTC-USDT","instType":"SPOT","channel":"orders"},"data":[{"instId":"BTC-USDT","clOrdId":")"+ids.front()+R"(","side":"buy","px":"1","sz":"1","state":"filled","accFillSz":"0","uTime":"1"}]})";
+    sample("depth_bad",[&](unsigned){
+#ifdef DT_CHECKED
+        return int(book.try_apply(bad_depth)==BookEvent::malformed);
+#else
+        try {book.apply(bad_depth);} catch(const std::exception&){return 1;}
+        return 0;
+#endif
+    });
+    sample("print_bad",[&](unsigned){
+#ifdef DT_CHECKED
+        std::span<const Trade> trades;
+        return int(tape.try_apply(bad_print,trades)==WireStatus::malformed);
+#else
+        try {tape.apply(bad_print);} catch(const std::exception&){return 1;}
+        return 0;
+#endif
+    });
+    sample("push_bad",[&](unsigned){
+#ifdef DT_CHECKED
+        return int(ws.try_receive(bad_push,hooks)==WireStatus::malformed);
+#else
+        try {ws.receive(bad_push,hooks);} catch(const std::exception&){return 1;}
+        return 0;
+#endif
+    });
+    if (gateway.orders().at(ids.front()).report.state!=State::live || !gateway.recovery_required())
+        std::abort();
+#endif
     sample("quote_ok",[&](unsigned){
 #ifdef DT_CHECKED
         Quote q;

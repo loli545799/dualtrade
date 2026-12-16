@@ -1,4 +1,5 @@
 #include "tls.hpp"
+#include "dualtrade/builtin.hpp"
 #include "reconnect.hpp"
 #include <boost/asio/redirect_error.hpp>
 #include <boost/beast/websocket.hpp>
@@ -31,7 +32,14 @@ static asio::awaitable<void> listen(Context& ctx, const Market& market, const On
         co_await wire.async_read(buf, use_awaitable);
         auto bytes = buf.data();
         std::string_view frame(static_cast<const char*>(bytes.data()), bytes.size());
-        auto quote = parse_frame(market, frame);
+        std::optional<Quote> quote;
+        if (okx(market) || &market.adapter()==&exchange_ops<BinanceSpot> ||
+            &market.adapter()==&exchange_ops<BinanceUm>) {
+            Quote q;
+            auto status=try_quote(market,frame,q);
+            if (status==WireStatus::malformed) throw SequenceGap("malformed quote");
+            if (status==WireStatus::ok) quote=q;
+        } else quote=parse_frame(market,frame);
         buf.consume(bytes.size());
         if (!quote || (sequence && quote->sequence <= sequence)) continue;
         sequence = quote->sequence;

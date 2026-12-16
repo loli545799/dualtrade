@@ -1,5 +1,6 @@
 #include "adapter_support.hpp"
 #include "okx_json.hpp"
+#include "wire.hpp"
 #include <openssl/evp.h>
 #include <cstdio>
 #include <ctime>
@@ -242,26 +243,38 @@ bool login_ok(std::string_view message) {
     return str(root, "event") == "login" && str(root, "code") == "0";
 }
 
-static void apply_rows(const Market& m, OrderManager& orders, const json::array& rows,
+static bool apply_rows(const Market& m, OrderManager& orders, const json::array& rows,
                        const OnOrder& callback, Order& o) {
-    for (const auto& row : rows) {
-        if (str(row, "instId") != m.symbol) continue;
-        auto id = str(row, "clOrdId");
-        // Other clients' orders can arrive on the same account subscription.
+    for (const auto& row:rows) {
+        auto symbol=wire::text(row,"instId");
+        if (symbol.empty()) return false;
+        if (symbol!=m.symbol) continue;
+        auto client=wire::field(row,"clOrdId");
+        if (!client || !client->is_string()) return false;
+        auto id=wire::text(client);
         if (!valid_id(id)) continue;
-        auto side = str(row, "side");
-        require(side == "buy" || side == "sell", "invalid order side");
+        auto side=wire::text(row,"side");
+        auto state=try_state(wire::text(row,"state"));
+        std::int64_t time;
+        Fixed filled;
+        if ((side!="buy" && side!="sell") || !state ||
+            !wire::amount(wire::text(row,"px"),o.price) || !o.price ||
+            !wire::amount(wire::text(row,"sz"),o.size) || !o.size ||
+            !wire::amount(wire::text(row,"accFillSz"),filled) ||
+            !wire::integer(wire::field(row,"uTime"),time) || time<0) return false;
         o.id.assign(id);
-        o.side = side=="buy" ? Side::buy : Side::sell;
-        o.price = number(row,"px");
-        o.size = number(row,"sz");
-        o.reduce_only = false;
-        if (auto* flag = row.as_object().if_contains("reduceOnly"))
-            o.reduce_only = flag->is_bool() ? flag->as_bool() : flag->as_string() == "true";
-        require(o.price > 0 && o.size > 0, "invalid order details");
-        Report report{parse_state(str(row,"state")), number(row,"accFillSz")};
-        if (orders.apply(o, report, integer(row.at("uTime")))) callback(orders.at(o.id));
+        o.side=side=="buy" ? Side::buy : Side::sell;
+        o.reduce_only=false;
+        if (auto flag=wire::field(row,"reduceOnly")) {
+            if (flag->is_bool()) o.reduce_only=flag->as_bool();
+            else if (wire::text(flag)=="true") o.reduce_only=true;
+            else if (wire::text(flag)!="false") return false;
+        }
+        auto applied=orders.try_apply(o,{*state,filled},time);
+        if (!applied) return false;
+        if (*applied && callback) callback(orders.at(id));
     }
+    return true;
 }
 
 OrderEvent apply_order_frame(const Market& m, OrderManager& orders, std::string_view message,
@@ -269,25 +282,27 @@ OrderEvent apply_order_frame(const Market& m, OrderManager& orders, std::string_
     unsigned char scratch[32768];
     json::monotonic_resource arena(scratch);
     Order temp;
-    return apply_order_message(m, orders, json::parse(message, &arena), callback, temp);
+    auto event=apply_order_message(m, orders, json::parse(message, &arena), callback, temp);
+    require(event!=OrderEvent::malformed,"invalid order push");
+    return event;
 }
 
 OrderEvent apply_order_message(const Market& m, OrderManager& orders, const json::value& root,
                                const OnOrder& callback, Order& temp) {
-    require(okx(m), "OKX order channel required");
-    auto* event = root.as_object().if_contains("event");
+    if (!okx(m)) return OrderEvent::malformed;
+    auto event=wire::field(root,"event");
     if (event) {
-        if (event->as_string() == "notice") return OrderEvent::notice;
-        if (event->as_string() == "channel-conn-count" && str(root, "channel") == "orders")
+        auto type=wire::text(event);
+        if (type=="notice" || (type=="channel-conn-count" && wire::text(root,"channel")=="orders"))
             return OrderEvent::notice;
-        require(event->as_string() == "subscribe", "OKX order subscription rejected");
+        if (type!="subscribe") return OrderEvent::malformed;
     }
-    const auto& arg = root.at("arg");
-    require(str(arg, "channel") == "orders" && str(arg, "instId") == m.symbol &&
-            str(arg, "instType") == (m.traits().perpetual ? "SWAP" : "SPOT"), "unexpected orders channel");
+    if (!wire::matches(root,m,"orders") ||
+        wire::text(*wire::field(root,"arg"),"instType")!=(m.traits().perpetual ? "SWAP" : "SPOT"))
+        return OrderEvent::malformed;
     if (event) return OrderEvent::subscribe;
-    apply_rows(m, orders, root.at("data").as_array(), callback, temp);
-    return OrderEvent::update;
+    auto rows=wire::array(root,"data");
+    return rows && apply_rows(m,orders,*rows,callback,temp) ? OrderEvent::update : OrderEvent::malformed;
 }
 
 void OkxProtocol::pending(const Market& m, OrderManager& orders, const Reply& reply, const OnOrder& callback) {
@@ -298,6 +313,6 @@ void OkxProtocol::pending(const Market& m, OrderManager& orders, const Reply& re
     const auto& rows = root.at("data").as_array();
     require(rows.size() < 100, "pending order page full, cannot confirm complete snapshot");
     Order temp;
-    apply_rows(m, orders, rows, callback, temp);
+    require(apply_rows(m, orders, rows, callback, temp),"invalid pending order");
 }
 } // namespace dt

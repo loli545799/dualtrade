@@ -61,6 +61,9 @@ public:
 
 using Fixed = std::int64_t;
 constexpr Fixed unit = 100'000'000;
+enum class AmountError { none, invalid, overflow };
+AmountError parse_amount(std::string_view,Fixed&) noexcept;
+enum class WireStatus { ok, control, malformed, gap };
 Fixed decimal(std::string_view text);
 std::string format(Fixed value);
 using Clock = std::chrono::steady_clock;
@@ -81,6 +84,7 @@ struct Rules {
 std::int64_t server_time(Venue, std::string_view);
 std::int64_t server_time(const Market&, std::string_view);
 Rules parse_rules(const Market&, std::string_view);
+WireStatus try_quote(const Market&,std::string_view,Quote&);
 Quote parse_quote(const Market&, std::string_view);
 std::optional<Quote> parse_frame(const Market&, std::string_view);
 } // namespace dt

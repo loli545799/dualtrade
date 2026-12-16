@@ -33,10 +33,10 @@ std::string Market::time_path() const { return exchange_->path(*this,Endpoint::t
 std::string Market::rules_path() const { return exchange_->path(*this,Endpoint::rules); }
 std::string Market::quote_path() const { return exchange_->path(*this,Endpoint::quote); }
 
-Fixed decimal(std::string_view s) {
+AmountError parse_amount(std::string_view s, Fixed& output) noexcept {
     // Unscaled nonnegative integer, rejecting precision loss and overflow.
     constexpr auto limit = std::numeric_limits<Fixed>::max();
-    require(!s.empty() && s.front() != '.' && s.back() != '.', "bad decimal");
+    if (!(!s.empty() && s.front() != '.' && s.back() != '.')) return AmountError::invalid;
     Fixed result = 0;
     int fractional = -1;
     for (char c : s) {
@@ -44,20 +44,29 @@ Fixed decimal(std::string_view s) {
             fractional = 0;
             continue;
         }
-        require(c >= '0' && c <= '9', "bad decimal digit");
+        if (!(c >= '0' && c <= '9')) return AmountError::invalid;
         if (fractional == 8) {
-            require(c == '0', "precision exceeds 8 places");
+            if (!(c == '0')) return AmountError::invalid;
             continue;
         }
         const int digit = c - '0';
-        if (result > (limit - digit) / 10) throw std::overflow_error("decimal overflow");
+        if (result > (limit - digit) / 10) return AmountError::overflow;
         result = result * 10 + digit;
         if (fractional >= 0) ++fractional;
     }
     constexpr Fixed scale[]{unit, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1};
     auto factor = scale[std::max(fractional, 0)];
-    if (result > limit / factor) throw std::overflow_error("decimal overflow");
-    return result * factor;
+    if (result > limit / factor) return AmountError::overflow;
+    output = result * factor;
+    return AmountError::none;
+}
+
+Fixed decimal(std::string_view s) {
+    Fixed result;
+    auto code=parse_amount(s,result);
+    if (code==AmountError::overflow) throw std::overflow_error("decimal overflow");
+    require(code==AmountError::none,"invalid decimal");
+    return result;
 }
 
 std::string format(Fixed x) {

@@ -56,3 +56,7 @@ denied 'tick count is public-only' multi okx-spot BTC 1 10 --submit-demo
 denied 'select okx' probe binance-spot BTC 1 --dual
 denied 'unknown or duplicate' multi okx-spot BTC 1 --dual --dual-first
 denied 'missing DT_OKX_DEMO_KEY' multi okx-swap BTC,ETH 2 --dual-first --submit-demo
+denied 'missing DT_OKX_DEMO_KEY' ws-cycle okx-swap BTC 1 --dual-first --submit-demo
+denied 'missing DT_OKX_DEMO_KEY' ws-cycle okx-spot BTC --dual --submit-demo
+denied 'requires MARKET' ws-cycle okx-swap BTC --dual-first
+denied 'select okx' probe binance-spot BTC 1 --dual-first

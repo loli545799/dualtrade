@@ -274,7 +274,6 @@ int main(int argc, char** argv) try {
             if (argv[next]=="--pin"sv && !options.pin) options.pin=true;
             else if ((argv[next]=="--dual"sv || argv[next]=="--dual-first"sv) && options.sources==1) {
                 options.sources=2;
-                options.latest_only=argv[next]=="--dual-first"sv;
             }
             else throw std::invalid_argument("unknown or duplicate multi option");
         }
@@ -298,7 +297,7 @@ int main(int argc, char** argv) try {
     unsigned sources=1;
     if ((cmd=="probe" || cmd=="feed" || cmd=="ws-cycle") && argc>2) {
         int last=argc-1-(cmd=="ws-cycle" && argv[argc-1]=="--submit-demo"sv);
-        if (argv[last]=="--dual"sv) {
+        if (argv[last]=="--dual"sv || (cmd!="feed" && argv[last]=="--dual-first"sv)) {
             if (last<3) throw std::invalid_argument("select okx-spot or okx-swap");
             require_session(argv[2],cmd);
             sources=2;
@@ -361,7 +360,7 @@ int main(int argc, char** argv) try {
         "dualtrade snapshot MARKET BASE\n"
         "dualtrade recover MARKET BASE\n"
         "dualtrade cycle MARKET BASE --submit-demo\n"
-        "dualtrade ws-cycle MARKET BASE [COUNT] [--dual] --submit-demo\n"
+        "dualtrade ws-cycle MARKET BASE [COUNT] [--dual|--dual-first] --submit-demo\n"
         "dualtrade place MARKET BASE buy|sell PRICE SIZE [--reduce-only] --submit-demo\n"
         "dualtrade query MARKET BASE ID\n"
         "dualtrade cancel MARKET BASE ID --submit-demo\n"

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <ostream>
 #include <memory>
+#include <type_traits>
 
 namespace dt {
 class ArrivalStats {
@@ -46,7 +47,8 @@ template<class T,unsigned Window=64> class Twin {
     std::unique_ptr<Item[]> held_;
     std::size_t count_{};
     unsigned sources_;
-    bool latest_only_{};
+    // BBO is a complete snapshot. Only event streams require gap buffering.
+    static constexpr bool snapshot_feed=std::is_same_v<T,Quote>;
     std::uint64_t buffered_{};
     bool online_[2]{};
     std::uint64_t high_[2]{};
@@ -74,13 +76,10 @@ public:
     ArrivalStats stats;
     explicit Twin(unsigned sources):sources_(sources) {
         if (sources!=1 && sources!=2) throw std::invalid_argument("expected 1 or 2 sources");
-        if (sources==2) held_=std::make_unique_for_overwrite<Item[]>(Window);
+        if (!snapshot_feed && sources==2) held_=std::make_unique_for_overwrite<Item[]>(Window);
         online_[0]=true;
         online_[1]=sources==2;
     }
-    // BBO snapshots are self-contained. This option intentionally drops a
-    // delayed older quote when the fastest stream already advanced.
-    void latest_only() requires std::is_same_v<T,Quote> { latest_only_=true; }
     std::uint64_t buffered() const {return buffered_;}
     unsigned sources() const {return sources_;}
     bool online(unsigned i) const {return i<sources_ && online_[i];}
@@ -102,11 +101,16 @@ public:
         if (i>=sources_) return Merge::gap;
         online_[i]=true;
         if (sources_==2 && !snapshot && seq!=prev) stats.record(i,seq,read);
+        if constexpr (snapshot_feed) {
+            if (last_ && seq<=*last_) return Merge::more;
+            last_=seq;
+            return emit(value,read) ? Merge::more : Merge::stop;
+        }
         high_[i]=std::max(high_[i],seq);
         if (prev && seq<*prev && prev==last_) return Merge::gap; // new epoch
         if ((last_ && seq<=*last_) || (snapshot && last_)) return drain(emit);
         if (!last_ && prev) return Merge::gap;
-        if (!last_ || latest_only_ || (prev ? prev==last_ : (seq-*last_==1 || (!count_ && passed(seq-1))))) {
+        if (!last_ || (prev ? prev==last_ : (seq-*last_==1 || (!count_ && passed(seq-1))))) {
             last_=seq;
             if (!emit(value,read)) return Merge::stop;
         } else {

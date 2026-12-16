@@ -23,7 +23,7 @@ int main(){
     CHECK(frame(0,10)==Merge::more && frame(1,10)==Merge::more);
     frame(0,12);
     frame(0,13);
-    CHECK(received.size()==1);
+    CHECK((received==std::vector<std::uint64_t>{10,12,13}));
     frame(1,11);
     frame(1,12);
     frame(1,12);
@@ -34,14 +34,13 @@ int main(){
     frame(1,21);
     frame(0,19);
     frame(0,22);
-    CHECK((received==std::vector<std::uint64_t>{10,11,12,13,17,18,21,22}));
+    CHECK((received==std::vector<std::uint64_t>{10,12,13,18,21,22}));
     CHECK(bbo.stats.pairs==3 && bbo.stats.wins[0]==3);
     CHECK(bbo.drop(0,emit)==Merge::more && bbo.drop(1,emit)==Merge::gap);
     frame(0,2);
     CHECK(received.back()==2);
-    CHECK(bbo.buffered()>0);
+    CHECK(!bbo.buffered());
     Twin<Quote> latest(2);
-    latest.latest_only();
     received.clear();
     for (auto [i,seq]:{std::pair{0,10},std::pair{1,10},std::pair{0,23},std::pair{1,15},std::pair{1,23}}) {
         Quote q;
@@ -49,6 +48,42 @@ int main(){
         latest.accept(i,q.sequence,{},false,Clock::now(),q,emit);
     }
     CHECK(!latest.buffered() && (received==std::vector<std::uint64_t>{10,23}));
+    // The callback argument is the original arrival, even for a queued
+    // frame. Inspect the virtual clock at actual invocation to detect stalls.
+    auto publish_at=[]<typename T>(Twin<T>& merge) {
+        auto now=Clock::time_point{}+1s;
+        const auto start=now;
+        Clock::time_point published{};
+        auto feed=[&](unsigned source,unsigned seq) {
+            auto emit=[&](const auto&,auto arrival) {
+                if (arrival==start+2ms) published=now;
+                return true;
+            };
+            CHECK(merge.accept(source,seq,{},false,now,T{},emit)==Merge::more);
+            now+=1ms;
+        };
+        feed(0,10); feed(1,10);
+        feed(0,30); feed(1,30);
+        return published-start;
+    };
+    Twin<Quote> snapshots(2);
+    Twin<Trade> ordered(2);
+    CHECK(publish_at(snapshots)==2ms && snapshots.buffered()==0);
+    CHECK(publish_at(ordered)==3ms && ordered.buffered()==1);
+    Twin<Trade> prints(2);
+    received.clear();
+    auto print=[&](unsigned src,unsigned seq){
+        Trade trade{};
+        trade.id=seq;
+        prints.accept(src,seq,{},false,t,trade,[&](const Trade& row,auto) {
+            received.push_back(row.id);
+            return true;
+        });
+    };
+    print(0,10); print(1,10); print(0,12); print(0,13);
+    CHECK(received.size()==1);
+    print(1,11); print(1,12); print(1,13);
+    CHECK((received==std::vector<std::uint64_t>{10,11,12,13}));
     Twin<BookPacket,4> books(2);
     DepthBook book(m);
     BookPacket packet{};

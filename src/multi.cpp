@@ -65,8 +65,7 @@ struct Instrument {
         cleanup.attach(sockets,*cycle,*background,[m=market,k=*keys,limited=rest_limited](const CloseOrder& plan) {
             if (*limited) throw Throttled("cleanup suppressed after REST throttling");
             Https connection(m);
-            Gateway rest({m,connection},k);
-            return plan.execute(rest);
+            return SessionClose::run(plan,{m,connection},k);
         });
         hooks.quote=[this](WsOrders& ws,const Quote& q){if (cycle->quote(ws,q)) arm();};
         channel=&sockets.add("/ws/v5/private",subscribe(market,"orders"),[this](auto msg,auto){

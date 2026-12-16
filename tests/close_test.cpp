@@ -9,7 +9,8 @@ namespace json=boost::json;
 #define CHECK(x) do { if (!(x)) throw std::runtime_error("close assertion line "+std::to_string(__LINE__)); } while(false)
 
 enum class Case { gap, already_canceled, filled, cancel_limit, query_limit, ws_limit,
-                  missing, timeout, terminal, ambiguous_ws, lost_write, stale_fill, clock_http_limit, clock_api_limit };
+                  missing, timeout, terminal, ambiguous_ws, lost_write, stale_fill, clock_http_limit, clock_api_limit,
+                  partial_limit, partial_close };
 
 struct Fake : ws_fixture::Mock {
     Case mode;
@@ -22,7 +23,7 @@ struct Fake : ws_fixture::Mock {
             auto data=json::parse(req.body);
             CHECK(data.at("clOrdId").as_string()==fixtures::id && data.at("instId").as_string()==m.symbol);
             CHECK(++posts==1);
-            if (mode==Case::cancel_limit) return {429,"{}"};
+            if (mode==Case::cancel_limit || mode==Case::partial_limit) return {429,"{}"};
             if (mode==Case::lost_write) throw ApiError("disconnect after POST");
             if (mode==Case::already_canceled || mode==Case::filled || mode==Case::missing)
                 return {200,R"({"code":"1","data":[{"sCode":"51400"}]})"};
@@ -41,10 +42,11 @@ struct Fake : ws_fixture::Mock {
         if (mode==Case::query_limit) return {429,"{}"};
         if (mode==Case::missing) return {200,R"({"code":"51603","data":[]})"};
         bool filled=mode==Case::filled;
-        auto state=filled ? "filled" : "canceled";
+        bool partial=mode==Case::partial_limit || mode==Case::partial_close;
+        auto state=filled ? "filled" : partial && queries==1 ? "partially_filled" : "canceled";
         return {200,json::serialize(json::object{{"code","0"},{"data",json::array{
             json::object{{"instId",m.symbol},{"clOrdId",fixtures::id},{"state",state},
-                         {"accFillSz",format(filled ? qty : 0)}}}}})};
+                         {"accFillSz",format(filled ? qty : partial ? 1 : 0)}}}}})};
     }
 };
 
@@ -77,7 +79,9 @@ void close_at(Case mode) {
     std::exception_ptr reason=std::make_exception_ptr(SequenceGap("injected market gap"));
     if (mode==Case::timeout) reason={};
     if (mode==Case::ws_limit) reason=std::make_exception_ptr(Throttled("injected private limit"));
-    if (mode==Case::ambiguous_ws) {
+    const bool in_flight=mode==Case::ambiguous_ws || mode==Case::partial_limit || mode==Case::partial_close;
+    if (in_flight) {
+        CHECK(api.qty>1);
         cycle.reconcile(ws);
         CHECK(canceled==1);
         auto reply=json::parse(ws_fixture::single_reply(fixtures::id));
@@ -94,8 +98,7 @@ void close_at(Case mode) {
     const auto owner=std::this_thread::get_id();
     cleanup.attach(group,cycle,pool,[&](const CloseOrder& plan) {
         CHECK(std::this_thread::get_id()!=owner);
-        Gateway rest({api.m,api},fixtures::keys);
-        return plan.execute(rest);
+        return SessionClose::run(plan,{api.m,api},fixtures::keys);
     });
     group.stop(reason);
     group.stop();
@@ -104,8 +107,21 @@ void close_at(Case mode) {
     pool.join();
     auto error=cleanup.finish(cycle);
     CHECK(!cleanup.finish(cycle));
-    CHECK(placed==1 && canceled==unsigned(mode==Case::ambiguous_ws));
+    CHECK(placed==1 && canceled==unsigned(in_flight));
     const auto report=g.orders().at(fixtures::id).report;
+    if (mode==Case::partial_limit || mode==Case::partial_close) {
+        // The first GET saw a fill after the WS error. Keep it even
+        // when the subsequent POST was throttled instead of confirmed.
+        CHECK(api.posts==1 && report.filled==1);
+        if (mode==Case::partial_limit) {
+            CHECK(throttled(error) && api.queries==1 && report.state==State::partial);
+            CHECK(!cycle.closed() && risk.charged()==initial);
+        } else {
+            CHECK(!error && api.queries==2 && report.state==State::canceled);
+            CHECK(cycle.closed() && risk.charged()==gross(order.price,1,rules.contract));
+        }
+        return;
+    }
     if (mode==Case::clock_http_limit || mode==Case::clock_api_limit) {
         CHECK(throttled(error) && api.clock_reads==2 && !api.posts && !api.queries);
         CHECK(!cycle.closed() && risk.charged()==initial);
@@ -146,6 +162,7 @@ int main(){
     } catch (const Throttled&) {CHECK(http.calls==1);}
     for (auto mode:{Case::gap,Case::already_canceled,Case::filled,Case::cancel_limit,Case::query_limit,
                    Case::ws_limit,Case::missing,Case::timeout,Case::terminal,Case::ambiguous_ws,
-                   Case::lost_write,Case::stale_fill,Case::clock_http_limit,Case::clock_api_limit}) close_at(mode);
-    std::cout<<"PASS 14 offline stop cases, bounded REST cancel and authoritative terminal state\n";
+                   Case::lost_write,Case::stale_fill,Case::clock_http_limit,Case::clock_api_limit,
+                   Case::partial_limit,Case::partial_close}) close_at(mode);
+    std::cout<<"PASS 16 offline stop cases, bounded REST cancel and authoritative terminal state\n";
 }

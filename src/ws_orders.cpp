@@ -200,7 +200,19 @@ void WsOrders::publish(bool idle) {
     }
 }
 
+void WsOrders::on_quote(const WsHooks& hooks,const Quote& quote,Clock::time_point read,LatencyLog& log) {
+    struct Restore {
+        WriteStamp& target;
+        WriteStamp previous;
+        ~Restore(){target=previous;}
+    } restore{trigger_,trigger_};
+    trigger_={&log,{read,quote.received,{},{}}};
+    hooks.quote(*this,quote);
+}
+
 void WsOrders::enqueue(Action action, const Order& o, const Quote* quote) {
+    auto stamp=trigger_;
+    if (stamp.log && action==Action::place) stamp.tick.decision=Clock::now();
     check_session();
     const auto now = now_ms() + gateway_.offset_;
     if (action == Action::place) {
@@ -220,6 +232,7 @@ void WsOrders::enqueue(Action action, const Order& o, const Quote* quote) {
             }
         }
     });
+    if (stamp.log && action==Action::place) writes_.tag_last(stamp);
     publish(idle);
 }
 

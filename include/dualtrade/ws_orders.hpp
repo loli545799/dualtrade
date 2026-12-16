@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gateway.hpp"
+#include "latency.hpp"
 #include <array>
 #include <boost/static_string/static_string.hpp>
 #include <memory>
@@ -35,7 +36,8 @@ public:
 // Single executor. The front slot belongs to the writer until completion.
 // push publishes only after build succeeds, and returns whether to start I/O.
 class WsWriteQueue {
-    std::vector<WsFrame> slots_;
+    struct Slot { WsFrame frame; WriteStamp stamp; };
+    std::vector<Slot> slots_;
     std::size_t head_{}, size_{};
 public:
     explicit WsWriteQueue(std::size_t capacity = 33) : slots_(capacity) {}
@@ -46,14 +48,24 @@ public:
     template<class Build> bool push(Build&& build) {
         if (size_ == slots_.size()) throw ApiError("WS write queue full");
         auto& slot = slots_[(head_ + size_) % slots_.size()];
-        slot.clear();
-        build(slot);
+        slot.frame.clear();
+        slot.stamp={};
+        build(slot.frame);
         return size_++ == 0;
     }
     std::string_view front() const {
         if (empty()) throw ApiError("empty WS write queue");
-        const auto& slot = slots_[head_];
+        const auto& slot = slots_[head_].frame;
         return {slot.data(), slot.size()};
+    }
+    void tag_last(WriteStamp stamp) {
+        if (empty()) throw ApiError("empty WS write queue");
+        slots_[(head_+size_-1)%slots_.size()].stamp=stamp;
+    }
+    void complete(Clock::time_point now) {
+        if (empty()) throw ApiError("empty WS write queue");
+        slots_[head_].stamp.complete(now);
+        pop();
     }
     void pop() {
         if (empty()) throw ApiError("empty WS write queue");
@@ -103,6 +115,7 @@ class WsOrders {
     void check_session() const;
     void publish(bool idle);
     void ack(const WsHooks&, Action, std::string_view, std::int64_t in, std::int64_t out);
+    WriteStamp trigger_{};
     WsRequests pending_;
     bool subscribed_ = false;
     void enqueue(Action, const Order&, const Quote* quote);
@@ -115,6 +128,7 @@ public:
     bool ready() const { return subscribed_; }
     size_t outstanding() const { return pending_.size(); }
     Clock::time_point next_deadline() const { return pending_.earliest(); }
+    void on_quote(const WsHooks&,const Quote&,Clock::time_point read,LatencyLog&);
     void place(const Order& order, const Quote& quote) { enqueue(Action::place, order, &quote); }
     void cancel(std::string_view id);
     // Explicit only. Each order occupies a request slot. One batch per session in flight.
@@ -133,5 +147,6 @@ struct WsHooks {
     std::function<bool()> waiting;
     // Only after a fully correlated batch response. Failures also trigger recovery.
     std::function<void(WsOrders&, std::string_view, std::int64_t)> cancel_error;
+    unsigned sources=1;
 };
 } // namespace dt

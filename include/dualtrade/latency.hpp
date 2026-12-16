@@ -4,7 +4,7 @@
 #include <iosfwd>
 namespace dt {
 struct Tick {
-    Clock::time_point read{},parsed{},decision{},written{};
+    Clock::time_point read{},parsed{},decision{},queued{},initiated{},written{};
 };
 class LatencyLog {
     std::vector<Tick> ring_;
@@ -18,8 +18,10 @@ public:
 struct WriteStamp {
     LatencyLog* log{};
     Tick tick{};
-    void complete(Clock::time_point time) const noexcept {
-        if (log) log->add({tick.read,tick.parsed,tick.decision,time});
+    void complete(Clock::time_point time) noexcept {
+        if (!log) return;
+        tick.written=time;
+        log->add(tick);
     }
 };
 } // namespace dt

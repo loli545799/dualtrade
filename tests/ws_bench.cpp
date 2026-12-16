@@ -77,6 +77,29 @@ void place_encode(unsigned n) {
     });
 }
 
+#ifndef DT_OLD_WS
+void stamp_test() {
+    WsWriteQueue writes(2);
+    LatencyLog log(8);
+    Count hot;
+    count(hot,[&]{
+        for (unsigned i=0;i<512;++i) {
+            auto decision=Clock::now();
+            writes.push([](WsFrame& frame){frame="ping";});
+            writes.push([](WsFrame& frame){frame="order";});
+            writes.tag_last({&log,{decision,decision,decision}});
+            writes.initiated();
+            writes.complete(Clock::now());
+            if (log.count()!=i) std::abort();
+            writes.initiated();
+            writes.complete(Clock::now());
+        }
+    });
+    if (hot.calls || log.count()!=512) throw std::runtime_error("write stamp allocation or loss");
+    std::cout<<"WRITE_STAMPS samples="<<log.count()<<" calls="<<hot.calls<<"\n";
+}
+#endif
+
 void exercise(unsigned n, bool batch) {
     Mock mock;
     Gateway g({mock.m,mock}, fixtures::keys);
@@ -143,6 +166,7 @@ int main(int argc, char**) try {
     place_encode(n*10);
     exercise(n,false);
 #ifndef DT_OLD_WS
+    stamp_test();
     exercise(n,true);
 #endif
 } catch (const std::exception& e) {

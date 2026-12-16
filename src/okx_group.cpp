@@ -81,6 +81,9 @@ void Group::write_next(Channel& ch) {
             conn->writes.complete(t3);
             if (!conn->writes.empty()) write_next(ch);
         });
+    // This executor is single-threaded. The completion handler cannot
+    // consume the front slot until we give control back to Asio.
+    conn->writes.initiated();
 }
 asio::awaitable<void> Group::keep_alive(Channel& ch,std::shared_ptr<Connection> conn) {
     while (ch.active==conn) {

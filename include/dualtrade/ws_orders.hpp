@@ -62,7 +62,13 @@ public:
     }
     void tag_last(WriteStamp stamp) {
         if (empty()) throw ApiError("empty WS write queue");
+        stamp.tick.queued=Clock::now(); // t2b, before notifying the writer
         slots_[(head_+size_-1)%slots_.size()].stamp=stamp;
+    }
+    void initiated() {
+        if (empty()) throw ApiError("empty WS write queue");
+        auto& stamp=slots_[head_].stamp;
+        if (stamp.log) stamp.tick.initiated=Clock::now(); // t2c
     }
     void complete(Clock::time_point now) {
         if (empty()) throw ApiError("empty WS write queue");

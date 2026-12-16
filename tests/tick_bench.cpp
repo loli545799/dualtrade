@@ -24,12 +24,14 @@ static void queue_test(){
     ws.on_quote(hooks,q,q.received,log);
     ws.cancel(fixtures::id);
     for (int i=0;i<3;++i) {
+        writes.initiated();
         writes.complete(Clock::now());
         if (log.count()!=unsigned(i>=1)) throw std::runtime_error("unrelated write timed");
     }
     std::ostringstream os;
     log.print(os,"fixture");
-    if (os.str().find("segment=t0-t3 n=1")==std::string::npos) std::abort();
+    for (auto segment:{"t2-t2b","t2b-t2c","t2c-t3","t0-t3"})
+        if (os.str().find(std::string("segment=")+segment+" n=1 ")==std::string::npos) std::abort();
 }
 
 int main(int argc,char** argv) {

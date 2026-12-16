@@ -22,6 +22,8 @@ public:
 // Data feeds can run on other threads using separate connections.
 class Gateway {
     friend class WsOrders;
+    friend class RecoveryGate;
+    friend class DemoCycle;
     PublicApi api_;
     Keys keys_;
     std::int64_t offset_{};
@@ -48,6 +50,7 @@ public:
     }
     OrderManager& orders() { return orders_; }
     void sync_orders(const OnOrder&);
+    std::int64_t clock_offset() const noexcept {return offset_;}
     bool recovery_required() const noexcept { return recovery_required_; }
     // Reconcile all known active IDs, plus the venue snapshot when supported.
     // No order submission is ever replayed.

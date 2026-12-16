@@ -22,6 +22,11 @@ class SpscRing {
     Cursor producer_, consumer_;
     std::array<T, Capacity> slots_{};
 public:
+    // Producer only. The consumer can only increase available space.
+    bool writable() const noexcept {
+        return producer_.published.load(std::memory_order_relaxed)-
+               consumer_.published.load(std::memory_order_acquire)<Capacity;
+    }
     [[nodiscard]] bool try_push(const T& value) noexcept {
         const auto tail = producer_.published.load(std::memory_order_relaxed);
         // Unsigned difference stays in [0, Capacity], even across wraparound.

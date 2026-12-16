@@ -1,0 +1,200 @@
+#include "dualtrade/runner.hpp"
+#include "ws_fixture.hpp"
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/post.hpp>
+#include <iostream>
+
+namespace {
+using namespace dt;
+using namespace std::chrono_literals;
+namespace json=boost::json;
+#define CHECK(x) do { if (!(x)) throw std::runtime_error("runner assertion at "+std::to_string(__LINE__)+": " #x); } while(false)
+
+struct Exchange : Transport {
+    Market m;
+    ws_fixture::Mock base;
+    unsigned queries{};
+    bool fail{};
+    std::string result="live";
+    explicit Exchange(Market value):m(std::move(value)){}
+    Reply send(const Request& r) override {
+        CHECK(r.method=="GET");
+        if (r.path==m.rules_path()) {
+            auto root=json::parse(base.send(Request(base.m.rules_path())).body);
+            auto& row=root.at("data").at(0).as_object();
+            row["instId"]=m.symbol;
+            row["baseCcy"]=m.base;
+            return {200,json::serialize(root)};
+        }
+        if (r.path.starts_with("/api/v5/trade/orders-pending")) return {200,R"({"code":"0","data":[]})"};
+        if (r.path.starts_with("/api/v5/trade/order?")) {
+            ++queries;
+            CHECK(r.path.ends_with(fixtures::id));
+            if (fail) return {200,R"({"code":"51603","data":[]})"};
+            return {200,json::serialize(json::object{{"code","0"},{"data",json::array{
+                json::object{{"instId",m.symbol},{"clOrdId",fixtures::id},{"state",result},{"accFillSz","0"}}}}})};
+        }
+        return base.send(r);
+    }
+    Quote tick() {
+        auto root=json::parse(fixtures::okx_frame);
+        root.at("arg").as_object()["instId"]=m.symbol;
+        root.at("data").at(0).as_object()["ts"]=std::to_string(now_ms());
+        Quote q;
+        CHECK(try_quote(m,json::serialize(root),q)==WireStatus::ok);
+        return q;
+    }
+    std::string push(const Order& o,std::string state,Fixed qty,int ts) {
+        return json::serialize(json::object{
+            {"arg",json::object{{"channel","orders"},{"instId",m.symbol},{"instType","SPOT"}}},
+            {"data",json::array{json::object{{"instId",m.symbol},{"clOrdId",fixtures::id},{"side","buy"},
+                {"px",format(o.price)},{"sz",format(o.size)},{"state",state},{"accFillSz",format(qty)},{"uTime",ts}}}}});
+    }
+};
+
+void fault(unsigned mode) {
+    Exchange api(Market{Venue::okx_spot});
+    Gateway g({api.m,api},fixtures::keys);
+    g.prepare();
+    ProcessRisk risk;
+    RiskLane lane(risk);
+    DemoCycle cycle(g,lane,0,ClientId(fixtures::id));
+    unsigned orders=0,cancels=0;
+    auto writes=[&](std::string msg){
+        auto op=json::parse(msg).at("op").as_string();
+        if (op=="order") ++orders;
+        else {CHECK(op=="cancel-order"); ++cancels;}
+    };
+    auto connect=[&]{
+        auto ws=std::make_unique<WsOrders>(g,writes);
+        ws->receive(ws_fixture::subscribe(api.m),{});
+        return ws;
+    };
+    auto read=[&] {
+        auto batch=cycle.gate.subscribed();
+        batch.read(api.m,fixtures::keys,0,api);
+        return batch;
+    };
+    auto ws=connect();
+    CHECK(!cycle.gate.ready() && !cycle.quote(*ws,api.tick()));
+    CHECK(cycle.gate.complete(read()) && cycle.quote(*ws,api.tick()));
+    const auto o=g.orders().at(fixtures::id).order;
+    auto push=[&](std::string state,int ts) {
+        ws->receive(api.push(o,state,0,ts),{});
+        cycle.reconcile(*ws);
+    };
+    CHECK(orders==1 && ws->outstanding()==1);
+    if (mode==1) {
+        push("live",1);
+        CHECK(cancels==1);
+        api.result="canceled";
+    }
+    cycle.gate.disconnect();
+    ws.reset();
+    CHECK(g.recovery_required() && !cycle.gate.ready());
+    ws=connect();
+    auto stale=read();
+    cycle.gate.disconnect();
+    ws=connect();
+    if (mode==3) api.fail=true;
+    auto fresh=read();
+    CHECK(!cycle.gate.complete(stale) && !cycle.gate.ready());
+    if (mode==2) push("canceled",4); // terminal WS beats an older REST live
+    if (mode==3) {
+        bool rejected=false;
+        try {cycle.gate.complete(fresh);} catch (const std::exception&){rejected=true;}
+        CHECK(rejected && g.recovery_required() && !cycle.gate.ready() && !cancels && risk.charged()>0);
+        api.fail=false;
+        fresh=read();
+    }
+    CHECK(cycle.gate.complete(fresh) && cycle.gate.ready());
+    cycle.reconcile(*ws);
+    CHECK(!cycle.quote(*ws,api.tick()));
+    push("canceled",5);
+    push("live",2);
+    CHECK(orders==1 && cancels==(mode==2 ? 0u : 1u) && api.queries>=2);
+    CHECK(cycle.closed() && !risk.charged() && g.orders().at(fixtures::id).report.state==State::canceled);
+}
+
+void budget() {
+    CHECK(gross(1,1,1)==1 && gross(100*unit,2*unit,unit/100)==2*unit);
+    ProcessRisk risk;
+    RiskLane a(risk),b(risk);
+    auto t=Clock::time_point{}+1s;
+    CHECK(a.admit(0,200*unit,t));
+    CHECK(!b.admit(1,unit,t+199ms));
+    CHECK(!b.admit(1,51*unit,t+200ms));
+    CHECK(b.admit(1,50*unit,t+200ms));
+    CHECK(risk.charged()==demo_cap);
+    a.settle(0,unit,State::canceled);
+    b.settle(1,50*unit,State::filled);
+    CHECK(risk.charged()==51*unit);
+    ProcessRisk p;
+    RiskLane lane(p);
+    for (unsigned i=0;i<8;++i) CHECK(lane.admit(i,unit,t+1s*i));
+    CHECK(!lane.admit(8,unit,t+9s));
+    for (unsigned i=0;i<8;++i) lane.settle(i,0,State::canceled);
+    RiskReport r;
+    CHECK(lane.consume(r) && r.symbol==0 && !lane.admit(8,unit,t+10s));
+    for (unsigned i=1;i<16;++i) {
+        lane.flush();
+        CHECK(lane.consume(r) && r.symbol==i%8 && r.delta==(i<8 ? unit : -unit));
+    }
+    CHECK(!lane.consume(r) && !p.charged() && lane.admit(8,unit,t+11s));
+}
+
+struct Trace {
+    std::vector<State> states;
+    Fixed filled{};
+    bool operator==(const Trace&) const=default;
+};
+auto replay(unsigned n) {
+    std::vector<Symbol> symbols;
+    for (unsigned i=0;i<12;++i) symbols.push_back({Market(Venue::okx_spot,"SYM"+std::to_string(i)),1+i%3});
+    std::array<Trace,12> result;
+    std::array<unsigned,4> counts{};
+    auto summary=run_workers(symbols,{n},[&](unsigned lane,auto ids,RiskLane& risk){
+        boost::asio::io_context ctx(1);
+        for (auto index:ids) boost::asio::post(ctx,[&,index]{
+            ++counts[lane];
+            Exchange api(symbols[index].market);
+            Gateway g({api.m,api},fixtures::keys);
+            auto rules=g.prepare();
+            auto& trace=result[index];
+            WsHooks hooks;
+            hooks.order=[&](WsOrders&,const ManagedOrder& e){
+                trace.states.push_back(e.report.state);
+                trace.filled=e.report.filled;
+            };
+            WsOrders ws(g,[&](std::string){trace.states.push_back(State::unknown);});
+            ws.receive(ws_fixture::subscribe(api.m),hooks);
+            auto tick=api.tick();
+            auto o=sample_order(api.m,rules,tick,ClientId(fixtures::id));
+            ws.place(o,tick);
+            auto frame=[&](std::string state,Fixed filled,int ts){
+                ws.receive(api.push(o,state,filled,ts),hooks);
+            };
+            frame("live",0,1);
+            frame("partially_filled",1,2);
+            frame("live",0,1);
+            frame("filled",o.size,3);
+            frame("canceled",1,4);
+            CHECK((trace.states==std::vector<State>{State::unknown,State::live,State::partial,State::filled}));
+            CHECK(g.orders().at(o.id).report.state==State::filled && trace.filled==o.size);
+            // All workers try to claim the same rate slot.
+            if (risk.admit(index,unit,Clock::time_point{}+1s)) risk.settle(index,unit,State::filled);
+        });
+        ctx.run();
+    });
+    for (unsigned i=0;i<n;++i) CHECK(counts[i]);
+    CHECK(summary.reservations==1 && summary.closed==1 && summary.charged==unit);
+    return result;
+}
+}
+int main(){
+    budget();
+    for (unsigned i=0;i<4;++i) fault(i);
+    auto expected=replay(1);
+    for (unsigned i=0;i<10;++i) CHECK(replay(3)==expected);
+    std::cout<<"PASS 12 symbols, 1 vs 3 workers, 4 recovery cases, risk backpressure\n";
+}

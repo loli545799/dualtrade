@@ -25,8 +25,17 @@ Market::Market(const ExchangeOps& ops, std::string asset)
     require(!symbol.empty(), "empty venue symbol");
 }
 const ExchangeTraits& Market::traits() const noexcept { return exchange_->traits; }
-std::string Market::host() const { return std::string(traits().rest_host); }
-std::string Market::ws_host() const { return std::string(traits().ws_host); }
+Market Market::public_feed() const {
+    const auto& endpoints=traits().live;
+    require(!endpoints.rest.empty() && !endpoints.ws.empty() && !endpoints.port.empty(),
+            "live public data unavailable");
+    auto feed=*this;
+    feed.key_.live_data=true;
+    return feed;
+}
+std::string Market::host() const { return std::string(live_data()?traits().live.rest:traits().rest_host); }
+std::string Market::ws_host() const { return std::string(live_data()?traits().live.ws:traits().ws_host); }
+std::string Market::ws_port() const { return live_data()?std::string(traits().live.port):"443"; }
 std::string Market::ws_path() const { return exchange_->path(*this,Endpoint::websocket); }
 std::string Market::subscription() const { return exchange_->path(*this,Endpoint::subscription); }
 std::string Market::time_path() const { return exchange_->path(*this,Endpoint::time); }

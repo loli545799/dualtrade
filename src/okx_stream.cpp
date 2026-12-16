@@ -199,6 +199,7 @@ void okx_feed(const Market& m,const FeedHandler& handler,unsigned retries) {
 
 void watch_orders(const Market& m, const Keys& keys, OrderManager& orders, std::chrono::seconds duration,
                   const std::function<void()>& synchronize, const OnOrder& on_order, unsigned retries) {
+    if (m.live_data()) throw std::invalid_argument("live data cannot watch private orders");
     auto until = Clock::now() + duration;
     for (unsigned attempt = 0;; ++attempt) {
         try {

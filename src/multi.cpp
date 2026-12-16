@@ -174,6 +174,8 @@ struct Instrument {
 } // namespace
 
 void run_multi(std::span<const Symbol> symbols,const MultiOptions& opts,const Keys* demo) {
+    if (demo) for (const auto& s:symbols)
+        if (s.market.live_data()) throw std::invalid_argument("live data cannot submit orders");
     std::mutex journal_lock; // Startup/shutdown only. Journal uses nonblocking exclusive flock.
     auto options=opts;
     options.pin=opts.pin || !opts.cpus.empty();

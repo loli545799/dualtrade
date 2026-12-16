@@ -37,6 +37,7 @@ bool valid_header(const std::string& s) {
 } // namespace protocol
 
 Request sign(const Market& market, const Keys& keys, Action a, const Order& order, std::int64_t ms) {
+    require(!market.live_data(), "live data cannot sign requests");
     require(protocol::valid_header(keys.key) && !keys.secret.empty(), "missing or invalid demo API key/secret");
     if (market.traits().passphrase)
         require(protocol::valid_header(keys.passphrase), "missing or invalid demo passphrase");

@@ -76,3 +76,13 @@ denied 'invalid CPU list' multi okx-spot BTC 1 --cpus=-1
 denied 'outside allowed mask' multi okx-spot BTC 1 --cpus=999999
 denied 'unknown or duplicate' multi okx-spot BTC 1 --pin --cpus 0
 denied 'missing CPU list' multi okx-spot BTC 1 --cpus
+for private in account snapshot recover watch cycle ws-cycle query place cancel; do
+    denied '--live-data is public only' "$private" okx-spot BTC --live-data
+    denied '--live-data is public only' "$private" okx-swap BTC --submit-demo --live-data
+done
+for public in probe feed paper sweep multi; do
+    denied '--live-data is public only' "$public" okx-swap BTC 1 --live-data --submit-demo
+    denied '--live-data is public only' "$public" okx-spot BTC 1 --submit-demo --live-data
+done
+denied 'duplicate --live-data' probe all --live-data --live-data
+denied '--live-data is public only' markets --live-data

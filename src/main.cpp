@@ -154,6 +154,7 @@ std::string env(const std::string& key) {
 }
 
 Keys credentials(const Market& market) {
+    if (market.live_data()) throw std::invalid_argument("live data cannot use credentials");
     const auto& traits=market.traits();
     const std::string prefix(traits.key_prefix);
     return {env(prefix+"KEY"), env(prefix+"SECRET"), traits.passphrase ? env(prefix+"PASSPHRASE") : ""};
@@ -251,13 +252,14 @@ void demo(const Market& m, std::string_view cmd, Order order) {
 }
 
 template<class F>
-int run_markets(std::string_view selector, const std::string& base, F task) {
+int run_markets(std::string_view selector, const std::string& base, F task,bool live=false) {
     std::vector<std::future<bool>> jobs;
     for (auto v : venues) {
         if (selector != "all" && name(v) != selector) continue;
         jobs.push_back(std::async(std::launch::async, [=] {
             try {
-                task(Market(v, base));
+                Market m(v, base);
+                task(live ? m.public_feed() : m);
                 return true;
             } catch (const std::exception& e) {
                 std::osyncstream(std::cerr) << "FAIL " << name(v) << " " << e.what() << '\n';
@@ -274,6 +276,25 @@ int run_markets(std::string_view selector, const std::string& base, F task) {
 
 int main(int argc, char** argv) try {
     const std::string_view cmd = argc >= 2 ? argv[1] : "";
+    bool live=false,request_demo=false;
+    int keep=2;
+    for (int i=2;i<argc;++i) {
+        std::string_view arg=argv[i];
+        if (arg=="--live-data") {
+            if (live) throw std::invalid_argument("duplicate --live-data");
+            live=true;
+        } else {
+            if (arg=="--submit-demo") request_demo=true;
+            argv[keep++]=argv[i];
+        }
+    }
+    if (live) {
+        if (request_demo || (cmd!="probe" && cmd!="feed" && cmd!="paper" && cmd!="sweep" && cmd!="multi"))
+            throw std::invalid_argument("--live-data is public only");
+        argc=keep;
+        argv[argc]=nullptr;
+        std::cout<<"DATA live public read-only\n";
+    }
     if (cmd=="markets" && argc==2) { list_markets(); return 0; }
     if (cmd=="multi") {
         if (argc<5) throw std::invalid_argument("multi MARKET BASE[,BASE...] WORKERS [COUNT] [--pin|--cpus LIST] [--dual|--dual-first] [--submit-demo]");
@@ -309,7 +330,8 @@ int main(int argc, char** argv) try {
             auto token=list.substr(0,list.find(','));
             auto split=token.find(':');
             auto weight=split==token.npos ? 1u : unsigned(count_arg(token.substr(split+1)));
-            symbols.push_back({Exchanges::make(argv[2],std::string(token.substr(0,split))),weight});
+            auto m=Exchanges::make(argv[2],std::string(token.substr(0,split)));
+            symbols.push_back({live ? m.public_feed() : m,weight});
             if (symbols.size()>max_symbols) throw std::invalid_argument("too many symbols");
             if (token.size()==list.size()) break;
             list.remove_prefix(token.size()+1);
@@ -361,12 +383,12 @@ int main(int argc, char** argv) try {
             if (cmd == "watch") return watch(m, n);
             Https session(m);
             paper_depth(m, PublicApi(m, session).rules(), n, true);
-        });
+        },live);
     }
     if (argc <= 5 && (cmd == "probe" || cmd == "paper")) {
         int count = argc == 5 ? count_arg(argv[4]) : 3;
         return run_markets(argc >= 3 ? argv[2] : "all", argc >= 4 ? argv[3] : "BTC",
-            [=](const Market& m) { if (cmd=="paper") paper(m,count); else probe(m,count,sources); });
+            [=](const Market& m) { if (cmd=="paper") paper(m,count); else probe(m,count,sources); },live);
     }
     if (cmd == "account" && argc == 3)
         return run_markets(argv[2], "BTC", [](const Market& m) { demo(m, "account", {}); });
@@ -390,6 +412,7 @@ int main(int argc, char** argv) try {
         return run_markets(argv[2], argv[3], [=](const Market& m) { demo(m, cmd, order); });
     }
     std::cerr << "dualtrade markets\n"
+        "optional --live-data for public probe/feed/paper/sweep/multi only\n"
         "dualtrade multi MARKET BASE[:WEIGHT][,BASE...] WORKERS [COUNT] [--pin|--cpus LIST] [--dual|--dual-first] [--submit-demo]\n"
         "dualtrade probe|paper [all|MARKET] [BASE] [COUNT]\n"
         "dualtrade feed|sweep MARKET [BASE] [DEPTH_COUNT]\n"

@@ -15,6 +15,9 @@ std::string_view name(Venue v);
 constexpr bool okx(Venue v) { return v == Venue::okx_spot || v == Venue::okx_swap; }
 bool swap(Venue v);
 
+struct PublicEndpoints {
+    std::string_view rest, ws, port;
+};
 struct ExchangeTraits {
     Venue id;
     std::string_view name, rest_host, ws_host, key_prefix;
@@ -22,6 +25,7 @@ struct ExchangeTraits {
     std::string_view content_type;
     std::string_view demo_header{}, demo_value{};
     bool separate_positions{};
+    PublicEndpoints live{};
 };
 struct ExchangeOps;
 template<class...> struct ExchangeRegistry;
@@ -31,6 +35,7 @@ template<class...> struct ExchangeRegistry;
 struct InstrumentKey {
     const ExchangeOps* exchange{};
     std::array<char,20> base{};
+    bool live_data{};
     bool operator==(const InstrumentKey&) const = default;
 };
 
@@ -47,11 +52,14 @@ public:
     const ExchangeOps& adapter() const noexcept { return *exchange_; }
     const ExchangeTraits& traits() const noexcept;
     const InstrumentKey& key() const noexcept { return key_; }
+    Market public_feed() const;
+    bool live_data() const noexcept { return key_.live_data; }
     bool same_instrument(const Market& other) const noexcept {
-        return exchange_==other.exchange_ && base==other.base && symbol==other.symbol;
+        return key_==other.key_ && symbol==other.symbol;
     }
     std::string host() const;
     std::string ws_host() const;
+    std::string ws_port() const;
     std::string ws_path() const;
     std::string subscription() const;
     std::string time_path() const;

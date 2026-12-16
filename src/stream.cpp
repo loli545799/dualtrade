@@ -15,11 +15,13 @@ namespace ws = beast::websocket;
 static asio::awaitable<void> listen(Context& ctx, const Market& market, const OnQuote& callback) {
     ws::stream<Tls> wire(ctx.io, ctx.tls);
     const auto host = market.ws_host();
-    co_await ctx.connect(wire.next_layer(), host);
+    const auto port=market.ws_port();
+    co_await ctx.connect(wire.next_layer(), host,port);
     wire.set_option(ws::stream_base::timeout{6s, 12s, false});
     wire.read_message_max(65536);
     auto path = market.ws_path();
-    co_await wire.async_handshake(host, path, use_awaitable);
+    const auto authority=port=="443" ? host : host+":"+port;
+    co_await wire.async_handshake(authority, path, use_awaitable);
     auto sub = market.subscription();
     if (!sub.empty()) {
         wire.text(true);

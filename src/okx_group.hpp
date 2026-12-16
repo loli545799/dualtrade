@@ -28,7 +28,8 @@ struct Channel {
 };
 struct Group {
     Context& ctx;
-    std::string host;
+    const std::string host,port,authority;
+    const bool public_only;
     std::vector<std::unique_ptr<Channel>> channels;
     asio::steady_timer deadline{ctx.io},watchdog{ctx.io};
     std::exception_ptr failure;

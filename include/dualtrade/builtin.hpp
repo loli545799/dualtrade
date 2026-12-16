@@ -17,11 +17,12 @@ struct BinanceProtocol {
 struct BinanceSpot : BinanceProtocol {
     static constexpr ExchangeTraits traits{Venue::binance_spot,"binance-spot","testnet.binance.vision",
         "stream.testnet.binance.vision","DT_BINANCE_SPOT_TESTNET_",false,false,
-        "application/x-www-form-urlencoded"};
+        "application/x-www-form-urlencoded",{},{},false,{"api.binance.com","stream.binance.com","9443"}};
 };
 struct BinanceUm : BinanceProtocol {
     static constexpr ExchangeTraits traits{Venue::binance_um,"binance-um","demo-fapi.binance.com",
-        "demo-fstream.binance.com","DT_BINANCE_UM_DEMO_",true,false,"application/x-www-form-urlencoded"};
+        "demo-fstream.binance.com","DT_BINANCE_UM_DEMO_",true,false,"application/x-www-form-urlencoded",
+        {},{},false,{"fapi.binance.com","fstream.binance.com","443"}};
 };
 
 struct OkxSessions;
@@ -41,11 +42,13 @@ struct OkxProtocol {
 };
 struct OkxSpot : OkxProtocol {
     static constexpr ExchangeTraits traits{Venue::okx_spot,"okx-spot","www.okx.com","wspap.okx.com",
-        "DT_OKX_DEMO_",false,true,"application/json","x-simulated-trading","1"};
+        "DT_OKX_DEMO_",false,true,"application/json","x-simulated-trading","1",false,
+        {"www.okx.com","ws.okx.com","8443"}};
 };
 struct OkxSwap : OkxProtocol {
     static constexpr ExchangeTraits traits{Venue::okx_swap,"okx-swap","www.okx.com","wspap.okx.com",
-        "DT_OKX_DEMO_",true,true,"application/json","x-simulated-trading","1",true};
+        "DT_OKX_DEMO_",true,true,"application/json","x-simulated-trading","1",true,
+        {"www.okx.com","ws.okx.com","8443"}};
 };
 
 using Exchanges=ExchangeRegistry<BinanceSpot,BinanceUm,OkxSpot,OkxSwap>;

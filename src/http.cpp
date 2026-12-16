@@ -1,4 +1,5 @@
 #include "tls.hpp"
+#include <algorithm>
 #include <boost/beast/http.hpp>
 
 namespace dt {
@@ -9,11 +10,15 @@ struct Https::Session : Context {
     const ExchangeOps* const exchange_ops;
     const std::string host;
     const ExchangeTraits& traits;
+    std::optional<std::array<std::string,3>> public_paths;
     std::unique_ptr<Tls> socket;
     beast::flat_buffer buffer;
 
     explicit Session(const Market& market)
-        : exchange_ops(&market.adapter()), host(market.host()), traits(market.traits()) {}
+        : exchange_ops(&market.adapter()), host(market.host()), traits(market.traits()) {
+        if (market.live_data())
+            public_paths=std::array{market.time_path(),market.rules_path(),market.quote_path()};
+    }
 
     void disconnect() {
         socket.reset();
@@ -29,7 +34,7 @@ struct Https::Session : Context {
         req.set(http::field::host, host);
         req.set(http::field::user_agent, "dualtrade/0.1");
         for (const auto& [key, value] : r.headers) req.set(key, value);
-        if (!traits.demo_header.empty()) req.set(traits.demo_header,traits.demo_value);
+        if (!public_paths && !traits.demo_header.empty()) req.set(traits.demo_header,traits.demo_value);
         if (!r.body.empty() || r.method == "POST") {
             req.body() = r.body;
             req.set(http::field::content_type,traits.content_type);
@@ -53,6 +58,10 @@ Https::Https(const Market& market) : session_(std::make_unique<Session>(market))
 Https::~Https() = default;
 const ExchangeOps* Https::bound_exchange() const noexcept { return session_->exchange_ops; }
 Reply Https::send(const Request& req) {
+    if (const auto& paths=session_->public_paths; paths &&
+        (req.method!="GET" || !req.body.empty() || !req.headers.empty() ||
+         std::find(paths->begin(),paths->end(),req.path)==paths->end()))
+        throw std::invalid_argument("live data requires an unsigned public GET");
     try {
         return session_->run(session_->exchange(req));
     } catch (...) {

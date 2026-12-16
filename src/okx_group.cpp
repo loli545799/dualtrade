@@ -27,10 +27,13 @@ WsWriteQueue& Channel::queue() {
     if (!active) throw ApiError("inactive WS generation");
     return active->writes;
 }
-Group::Group(Context& c,const Market& m):ctx(c),host(m.ws_host()) {
+Group::Group(Context& c,const Market& m):ctx(c),host(m.ws_host()),port(m.ws_port()),
+    authority(port=="443"?host:host+":"+port),public_only(m.live_data()) {
     if (!okx(m)) throw std::invalid_argument("OKX market required");
 }
 Channel& Group::add(std::string path,std::string sub,Frame handler,const Keys* login) {
+    if (public_only && (login || (path!="/ws/v5/public" && path!="/ws/v5/business")))
+        throw ApiError("live data only permits public subscriptions");
     auto& ch=*channels.emplace_back(std::make_unique<Channel>(ctx));
     ch.route=std::move(path);
     ch.subscription=std::move(sub);
@@ -98,11 +101,11 @@ asio::awaitable<void> Group::keep_alive(Channel& ch,std::shared_ptr<Connection> 
 }
 asio::awaitable<void> Group::read(Channel& ch,std::shared_ptr<Connection> conn) {
     auto& wire=conn->wire;
-    co_await ctx.connect(wire.next_layer(),host);
+    co_await ctx.connect(wire.next_layer(),host,port);
     if (ch.active!=conn) {conn->close();co_return;}
     wire.set_option(ws::stream_base::timeout{6s,30s,false});
     wire.read_message_max(256*1024);
-    co_await wire.async_handshake(host,ch.route,use_awaitable);
+    co_await wire.async_handshake(authority,ch.route,use_awaitable);
     if (ch.active!=conn) co_return;
     wire.text(true);
     beast::flat_static_buffer<256*1024> buf;

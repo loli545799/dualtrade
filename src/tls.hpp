@@ -37,14 +37,14 @@ struct Context {
         return result.get();
     }
 
-    asio::awaitable<void> connect(Tls& socket, const std::string& host) {
+    asio::awaitable<void> connect(Tls& socket, const std::string& host, std::string port="443") {
         if (!SSL_set_tlsext_host_name(socket.native_handle(), host.c_str()))
             throw std::runtime_error("TLS SNI failed");
         socket.set_verify_callback(ssl::host_name_verification(host));
         auto dns = std::make_shared<tcp::resolver>(io);
         asio::steady_timer timer(io, 5s);
         timer.async_wait([dns](beast::error_code ec) { if (!ec) dns->cancel(); });
-        auto addresses = co_await dns->async_resolve(host, "443", use_awaitable);
+        auto addresses = co_await dns->async_resolve(host, port, use_awaitable);
         timer.cancel();
         auto& tcp_stream = beast::get_lowest_layer(socket);
         tcp_stream.expires_after(6s);

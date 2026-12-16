@@ -2,6 +2,13 @@
 # Prefer explicit environment variables. Never execute credentials as shell code.
 set +x
 set -euo pipefail
+for arg in "$@"; do
+    if [[ $arg == --live-data ]]; then
+        # A public command must reach the CLI without loading any keys.
+        cd "$(dirname "$0")/.."
+        exec ./build/dualtrade "$@"
+    fi
+done
 cd "$(dirname "$0")/.."
 if [[ ! -x build/dualtrade ]]; then
     printf 'Build first with scripts/verify.sh\n' >&2

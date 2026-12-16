@@ -30,7 +30,9 @@ Quote PublicApi::quote() const {
     return q;
 }
 
-Gateway::Gateway(PublicApi api, Keys keys) : api_(std::move(api)), keys_(std::move(keys)) {}
+Gateway::Gateway(PublicApi api, Keys keys) : api_(std::move(api)), keys_(std::move(keys)) {
+    if (api_.market.live_data()) throw std::invalid_argument("live data cannot create a trading gateway");
+}
 
 Reply Gateway::call(Action action, const Order& order) {
     if (synced_ == Clock::time_point{} || Clock::now() - synced_ > std::chrono::minutes(3)) {

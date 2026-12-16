@@ -1,0 +1,57 @@
+#include "tls.hpp"
+#include "reconnect.hpp"
+#include <boost/asio/redirect_error.hpp>
+#include <boost/beast/websocket.hpp>
+#include <boost/beast/websocket/ssl.hpp>
+#include <iostream>
+#include <syncstream>
+#include <thread>
+
+namespace dt {
+using namespace net;
+namespace ws = beast::websocket;
+
+static asio::awaitable<void> listen(Context& ctx, const Market& market, const OnQuote& callback) {
+    ws::stream<Tls> wire(ctx.io, ctx.tls);
+    const auto host = market.ws_host();
+    co_await ctx.connect(wire.next_layer(), host);
+    wire.set_option(ws::stream_base::timeout{6s, 12s, false});
+    wire.read_message_max(65536);
+    auto path = market.ws_path();
+    co_await wire.async_handshake(host, path, use_awaitable);
+    auto sub = market.subscription();
+    if (!sub.empty()) {
+        wire.text(true);
+        co_await wire.async_write(asio::buffer(sub), use_awaitable);
+    }
+
+    beast::flat_static_buffer<65536> buf;
+    std::uint64_t sequence = 0;
+    for (;;) {
+        co_await wire.async_read(buf, use_awaitable);
+        auto bytes = buf.data();
+        std::string_view frame(static_cast<const char*>(bytes.data()), bytes.size());
+        auto quote = parse_frame(market, frame);
+        buf.consume(bytes.size());
+        if (!quote || (sequence && quote->sequence <= sequence)) continue;
+        sequence = quote->sequence;
+        if (!callback(*quote)) break;
+    }
+    beast::error_code ignored;
+    co_await wire.async_close(ws::close_code::normal, asio::redirect_error(use_awaitable, ignored));
+}
+
+void stream(const Market& market, const OnQuote& callback, unsigned retries) {
+    Context ctx;
+    for (unsigned attempt = 0;; ++attempt) {
+        try {
+            ctx.run(listen(ctx, market, callback));
+            return;
+        } catch (const boost::system::system_error& e) {
+            if (attempt >= retries) throw;
+            std::osyncstream(std::cerr) << market.traits().name << " reconnect " << e.what() << '\n';
+            std::this_thread::sleep_for(retry_delay(attempt));
+        }
+    }
+}
+} // namespace dt

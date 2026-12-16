@@ -1,0 +1,95 @@
+#include "dualtrade/builtin.hpp"
+#include "json.hpp"
+#include "digits.hpp"
+#include <algorithm>
+#include <limits>
+
+namespace dt {
+constinit const std::span<const Venue> venues{Exchanges::ids};
+std::string_view name(Venue v) { return Exchanges::get(v).traits.name; }
+bool swap(Venue v) { return Exchanges::get(v).traits.perpetual; }
+
+static std::string validate_base(std::string asset) {
+    require(!asset.empty() && asset.size() <= 20 &&
+        asset.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == std::string::npos,
+        "base asset must be uppercase letters or digits");
+    return asset;
+}
+
+Market::Market(Venue v, std::string asset) : Market(Exchanges::get(v),std::move(asset)) {}
+Market::Market(const ExchangeOps& ops, std::string asset)
+    : exchange_(&ops), venue(ops.traits.id), base(validate_base(std::move(asset))),
+      symbol(ops.symbol(base,ops.traits)) {
+    key_.exchange = &ops;
+    std::copy(base.begin(),base.end(),key_.base.begin());
+    require(!symbol.empty(), "empty venue symbol");
+}
+const ExchangeTraits& Market::traits() const noexcept { return exchange_->traits; }
+std::string Market::host() const { return std::string(traits().rest_host); }
+std::string Market::ws_host() const { return std::string(traits().ws_host); }
+std::string Market::ws_path() const { return exchange_->path(*this,Endpoint::websocket); }
+std::string Market::subscription() const { return exchange_->path(*this,Endpoint::subscription); }
+std::string Market::time_path() const { return exchange_->path(*this,Endpoint::time); }
+std::string Market::rules_path() const { return exchange_->path(*this,Endpoint::rules); }
+std::string Market::quote_path() const { return exchange_->path(*this,Endpoint::quote); }
+
+Fixed decimal(std::string_view s) {
+    // Unscaled nonnegative integer, rejecting precision loss and overflow.
+    constexpr auto limit = std::numeric_limits<Fixed>::max();
+    require(!s.empty() && s.front() != '.' && s.back() != '.', "bad decimal");
+    Fixed result = 0;
+    int fractional = -1;
+    for (char c : s) {
+        if (c == '.' && fractional == -1) {
+            fractional = 0;
+            continue;
+        }
+        require(c >= '0' && c <= '9', "bad decimal digit");
+        if (fractional == 8) {
+            require(c == '0', "precision exceeds 8 places");
+            continue;
+        }
+        const int digit = c - '0';
+        if (result > (limit - digit) / 10) throw std::overflow_error("decimal overflow");
+        result = result * 10 + digit;
+        if (fractional >= 0) ++fractional;
+    }
+    constexpr Fixed scale[]{unit, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1};
+    auto factor = scale[std::max(fractional, 0)];
+    if (result > limit / factor) throw std::overflow_error("decimal overflow");
+    return result * factor;
+}
+
+std::string format(Fixed x) {
+    return std::string(detail::Digits{}.amount(x));
+}
+
+std::int64_t now_ms() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+std::int64_t server_time(const Market& m, std::string_view body) {
+    auto t=m.adapter().time(body);
+    require(t > 1'500'000'000'000 && t < 4'102'444'800'000, "invalid exchange clock");
+    return t;
+}
+std::int64_t server_time(Venue v, std::string_view body) { return server_time(Market(v),body); }
+
+Rules parse_rules(const Market& m, std::string_view body) {
+    auto r=m.adapter().rules(m,body);
+    require(r.step > 0 && r.tick > 0 && r.min_qty > 0 && r.max_qty >= r.min_qty
+        && r.contract > 0, "incomplete rules");
+    return r;
+}
+
+Quote parse_quote(const Market& m, std::string_view body) {
+    auto q=m.adapter().quote(m,body);
+    validate_quote(q);
+    q.source=m.key();
+    return q;
+}
+
+std::optional<Quote> parse_frame(const Market& m, std::string_view frame) {
+    return m.adapter().frame(m,frame);
+}
+} // namespace dt

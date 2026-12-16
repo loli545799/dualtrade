@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Run without any inherited credentials. These checks must fail before network I/O.
+set -euo pipefail
+app=$1
+markets=$(env -i "$app" markets)
+[[ $(wc -l <<<"$markets") -ge 4 ]]
+[[ $markets == *'binance-um product=perpetual bbo=1 rest=1 pending=0 depth=0 watch=0 ws_cycle=0'* ]]
+[[ $markets == *'okx-spot product=spot bbo=1 rest=1 pending=1 depth=1 watch=1 ws_cycle=1'* ]]
+denied() {
+    local expected=$1 output
+    shift
+    if output=$(env -i "$app" "$@" 2>&1); then
+        printf 'unexpected success for %s\n' "$*" >&2
+        exit 1
+    fi
+    if ! grep -Fq -- "$expected" <<<"$output"; then
+        printf 'wrong error for %s, got %s\n' "$*" "$output" >&2
+        exit 1
+    fi
+}
+denied 'missing DT_BINANCE_SPOT_TESTNET_KEY' account binance-spot
+denied 'missing DT_BINANCE_UM_DEMO_KEY' account binance-um
+denied 'missing DT_OKX_DEMO_KEY' account okx-swap
+denied 'missing DT_OKX_DEMO_KEY' snapshot okx-swap BTC
+denied 'missing DT_BINANCE_UM_DEMO_KEY' snapshot binance-um ETH
+denied 'dualtrade snapshot' snapshot all BTC
+denied 'missing DT_OKX_DEMO_KEY' recover okx-spot BTC
+denied 'dualtrade recover' recover all BTC
+denied 'missing DT_OKX_DEMO_KEY' cycle okx-spot BTC --submit-demo
+denied 'missing --submit-demo' place binance-um BTC sell 999 1
+denied 'missing --submit-demo' cancel okx-swap BTC dtaaaaaaaaaaaaaaaaaaaaaaaa
+denied 'dualtrade cycle' cycle all BTC --submit-demo
+denied 'dualtrade cycle' cycle binance-spot BTC
+denied 'invalid dualtrade client ID' cancel okx-spot BTC random --submit-demo
+denied 'base asset' probe okx-spot 'BTC&something'
+denied 'unknown market' probe live
+denied 'unknown market' account fixture-spot
+denied 'count' paper all BTC 0
+denied 'select okx' watch all BTC 10
+denied 'missing DT_OKX_DEMO_KEY' watch okx-spot BTC 3
+denied 'select okx' feed binance-spot ETH 10
+denied 'count' sweep okx-swap BTC -1
+denied 'requires MARKET' ws-cycle okx-swap BTC
+denied 'select okx' ws-cycle all BTC --submit-demo
+denied 'select okx' ws-cycle binance-spot BTC --submit-demo
+denied 'limited to 20' ws-cycle okx-spot BTC 21 --submit-demo
+denied 'count' ws-cycle okx-spot BTC 0 --submit-demo
+denied 'missing DT_OKX_DEMO_KEY' ws-cycle okx-swap BTC --submit-demo

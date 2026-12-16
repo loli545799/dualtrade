@@ -1,0 +1,110 @@
+#include "dualtrade/manager.hpp"
+#include "dualtrade/exchange.hpp"
+#include "json.hpp"
+#include <algorithm>
+
+namespace dt {
+void OrderManager::reserve(std::size_t orders, std::size_t working) {
+    entries_.reserve(orders);
+    active_.reserve(working);
+    const auto before = nodes_.size();
+    if (orders <= before) return;
+    nodes_.resize(orders);
+    for (auto i = before; i < orders; ++i) nodes_[i].entry.order.id.reserve(26);
+}
+
+OrderManager::Node& OrderManager::insert(const Order& order, Report report, std::int64_t time) {
+    const auto index = entries_.size();
+    if (index == nodes_.size()) nodes_.emplace_back();
+    auto& node = nodes_[index];
+    node.entry.order = order;
+    node.entry.report = report;
+    node.entry.update_ms = time;
+    node.slot = active_.size();
+    auto [it, added] = entries_.try_emplace(std::string_view(node.entry.order.id), &node);
+    require(added, "duplicate client ID");
+    if (terminal(report.state)) return node;
+    try {
+        active_.push_back(&node);
+    } catch (...) {
+        entries_.erase(it);
+        throw;
+    }
+    return node;
+}
+
+void OrderManager::close(Node& node) noexcept {
+    // Move the last pointer into the hole and repair its reverse index.
+    auto* last = active_.back();
+    active_[node.slot] = last;
+    last->slot = node.slot;
+    active_.pop_back();
+}
+
+void OrderManager::cancel_simulated() noexcept {
+    for (auto* node : active_) node->entry.report.state = State::canceled;
+    active_.clear();
+}
+
+const ManagedOrder& OrderManager::submit(const Order& o) {
+    check_id(o.id);
+    require(o.size > 0 && o.price > 0, "invalid order");
+    return insert(o, {}, 0).entry;
+}
+
+const ManagedOrder* OrderManager::find(std::string_view id) const {
+    auto it = entries_.find(id);
+    return it == entries_.end() ? nullptr : &it->second->entry;
+}
+
+std::vector<Order> OrderManager::active() const {
+    std::vector<Order> result;
+    result.reserve(active_.size());
+    for (const auto* node : active_) result.push_back(node->entry.order);
+    return result;
+}
+
+bool OrderManager::apply(const Order& o, Report next, std::int64_t time) {
+    check_id(o.id);
+    auto it = entries_.find(o.id);
+    auto* old = it == entries_.end() ? nullptr : &it->second->entry;
+    if (old && old->order.size && o.size)
+        require(o.side == old->order.side && o.price == old->order.price && o.size == old->order.size,
+                "conflicting order details");
+    const Fixed size = old && old->order.size ? old->order.size : o.size;
+    require(next.filled >= 0 && (!size || next.filled <= size), "invalid cumulative fill");
+    if (next.state == State::filled)
+        require(next.filled && (!size || size == next.filled), "incomplete filled order");
+    if (next.state == State::partial)
+        require(next.filled && (!size || next.filled < size), "invalid partial fill");
+    if (next.state == State::live || next.state == State::accepted || next.state == State::rejected)
+        require(!next.filled, "unexpected fill for order state");
+    if (!old) {
+        insert(o, next, time);
+        return true;
+    }
+    const auto previous = old->report;
+    if (terminal(previous.state) || (time && time < old->update_ms) || next.filled < previous.filled)
+        return false;
+    if (next.state == State::unknown || (next.state == State::accepted && previous.state != State::unknown))
+        return false;
+    if (!old->order.size && o.size) {
+        // Do not assign the string that backs the hash key.
+        old->order.side = o.side;
+        old->order.price = o.price;
+        old->order.size = o.size;
+        old->order.reduce_only = o.reduce_only;
+    }
+    old->update_ms = std::max(old->update_ms, time);
+    if (previous.state == next.state && previous.filled == next.filled) return false;
+    old->report = next;
+    if (terminal(next.state)) close(*it->second);
+    return true;
+}
+
+void apply_pending(const Market& m, OrderManager& orders, const Reply& reply, const OnOrder& callback) {
+    auto parse=m.adapter().pending;
+    require(parse, "pending orders unsupported");
+    parse(m,orders,reply,callback);
+}
+} // namespace dt

@@ -1,0 +1,12 @@
+build*/
+dist/
+.env.okx-demo
+demo.journal
+.env*
+*.pem
+*.key
+*.log
+*.journal
+/demo.html
+/build-stress.html
+__pycache__/

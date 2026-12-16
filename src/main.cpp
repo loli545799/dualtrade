@@ -1,0 +1,323 @@
+#include "dualtrade/gateway.hpp"
+#include "dualtrade/matching.hpp"
+#include "dualtrade/journal.hpp"
+#include "sessions.hpp"
+#include <algorithm>
+#include <charconv>
+#include <cstdlib>
+#include <future>
+#include <iostream>
+#include <stdexcept>
+#include <syncstream>
+
+namespace {
+using namespace dt;
+using namespace std::chrono;
+using namespace std::string_view_literals;
+int count_arg(std::string_view s) {
+    int n = 0;
+    const auto end = s.data() + s.size();
+    auto result = std::from_chars(s.data(), end, n);
+    if (result.ec != std::errc{} || result.ptr != end || n < 1 || n > 1000000)
+        throw std::invalid_argument("count must be 1..1000000");
+    return n;
+}
+
+void probe(const Market& m, int count) {
+    Https session(m);
+    PublicApi api(m, session);
+    auto start = Clock::now();
+    auto rules = api.rules();
+    auto offset = api.clock_offset();
+    auto book = api.quote();
+    auto rest = duration_cast<milliseconds>(Clock::now() - start).count();
+    int received = 0;
+    Quote last;
+    stream(m, [&](const Quote& q) {
+        last = q;
+        return ++received < count;
+    });
+    std::osyncstream(std::cout) << "PASS " << name(m.venue) << " " << m.symbol
+        << " tick=" << format(rules.tick) << " step=" << format(rules.step)
+        << " unit=" << format(rules.contract) << " minSize=" << format(rules.min_qty)
+        << " minNotional=" << format(rules.min_notional)
+        << " offset_ms=" << offset << " rest_ms=" << rest << " rest_bid=" << format(book.bid)
+        << " ws_frames=" << received << " seq=" << last.sequence << " ws_bid=" << format(last.bid)
+        << " ws_ask=" << format(last.ask) << '\n';
+}
+
+void depth_feed(const Market& m, int count) {
+    int frames = 0, trades = 0, snapshots = 0;
+    sessions(m).feed(m, {
+        [&](const DepthBook& book, BookEvent event) {
+            bool snapshot = event == BookEvent::snapshot;
+            snapshots += snapshot;
+            auto q = book.top();
+            std::osyncstream out(std::cout);
+            out << (snapshot ? "SNAPSHOT " : "DEPTH ") << m.symbol << " ts=" << book.timestamp()
+                << " seq=" << q.sequence << " levels=" << book.levels(Side::buy).size()
+                << '/' << book.levels(Side::sell).size() << " bid=" << format(q.bid) << '@'
+                << format(q.bid_size) << " ask=" << format(q.ask) << '@' << format(q.ask_size) << '\n';
+            return ++frames < count;
+        },
+        [&](const Trade& t) {
+            ++trades;
+            std::osyncstream(std::cout) << "TRADE " << m.symbol << " ts=" << t.timestamp
+                << " id=" << t.id << (t.taker==Side::buy ? " buy " : " sell ")
+                << format(t.price) << '@' << format(t.size) << '\n';
+        }, {}
+    }, 3);
+    std::osyncstream(std::cout) << "FEED " << name(m.venue) << " frames=" << frames
+        << " snapshots=" << snapshots << " trades=" << trades << '\n';
+}
+
+void paper_depth(const Market& m, const Rules& rules, int count, bool sweep) {
+    MatchingEngine sim(m, rules);
+    Order order;
+    int frames = 0, trades = 0;
+    sessions(m).feed(m, {
+        [&](const DepthBook& book, BookEvent event) {
+            sim.on_book(book, event);
+            if (!frames) {
+                auto quote = book.top();
+                order = sample_order(m, rules, quote);
+                if (sweep) {
+                    order.price = quote.ask;
+                    sim.ioc(book, order);
+                } else {
+                    order.price = quote.bid;
+                    sim.post(book, order, now_ms());
+                }
+            }
+            return ++frames < count;
+        },
+        [&](const Trade& t) { ++trades; sim.on_trade(t); },
+        [&] { sim.disconnect(); }
+    }, 3);
+    auto state = sim.cancel(order.id);
+    for (const auto& f : sim.fills())
+        std::osyncstream(std::cout) << "PAPER_FILL " << m.symbol << (f.maker ? " maker " : " taker ")
+            << format(f.price) << '@' << format(f.size) << " ts=" << f.timestamp << '\n';
+    std::osyncstream(std::cout) << "PAPER " << name(m.venue) << " " << m.symbol
+        << " frames=" << frames << " trades=" << trades << " buy=" << format(order.price)
+        << " size=" << format(order.size) << " filled=" << format(state.filled)
+        << " final=" << name(state.state) << '\n';
+}
+
+void paper(const Market& m, int count) {
+    Https session(m);
+    PublicApi api(m, session);
+    auto rules = api.rules();
+    if (sessions(m).feed) return paper_depth(m, rules, count, false);
+    Order order;
+    Report report;
+    int frames = 0;
+    stream(m, [&](const Quote& q) {
+        if (!frames) {
+            order = sample_order(m, rules, q);
+            order.price = q.bid;
+            check_order(m, order, rules, q);
+            report = {State::live, 0};
+        } else {
+            report = paper_match(order, report, q);
+        }
+        return ++frames < count;
+    });
+    if (!terminal(report.state)) report.state = State::canceled;
+    std::osyncstream(std::cout) << "PAPER " << name(m.venue) << " " << m.symbol
+        << " frames=" << frames << " buy=" << format(order.price) << " size=" << format(order.size)
+        << " filled=" << format(report.filled) << " final=" << name(report.state) << '\n';
+}
+
+std::string env(const std::string& key) {
+    auto value = std::getenv(key.c_str());
+    if (!value || !*value) throw std::runtime_error("missing " + key);
+    return value;
+}
+
+Keys credentials(const Market& market) {
+    const auto& traits=market.traits();
+    const std::string prefix(traits.key_prefix);
+    return {env(prefix+"KEY"), env(prefix+"SECRET"), traits.passphrase ? env(prefix+"PASSPHRASE") : ""};
+}
+
+void list_markets() {
+    for (auto v:venues) {
+        Market m(v);
+        const auto handlers=sessions(m);
+        std::cout << m.traits().name << " product=" << (m.traits().perpetual ? "perpetual" : "spot")
+                  << " bbo=1 rest=1 pending=" << bool(m.adapter().pending)
+                  << " depth=" << bool(handlers.feed) << " watch=" << bool(handlers.watch)
+                  << " ws_cycle=" << bool(handlers.cycle) << " prefix=" << m.traits().key_prefix
+                  << " passphrase=" << m.traits().passphrase << '\n';
+    }
+}
+
+void require_session(std::string_view selector, std::string_view cmd) {
+    std::string allowed;
+    for (auto v:venues) {
+        Market m(v);
+        const auto s=sessions(m);
+        const bool supports=cmd=="ws-cycle" ? bool(s.cycle) : cmd=="watch" ? bool(s.watch) : bool(s.feed);
+        if (!supports) continue;
+        if (selector==m.traits().name) return;
+        if (!allowed.empty()) allowed+=" or ";
+        allowed+=m.traits().name;
+    }
+    throw std::invalid_argument("select "+allowed+" for "+std::string(cmd));
+}
+
+void watch(const Market& m, int seconds_to_run) {
+    auto keys = credentials(m);
+    Https session(m);
+    Gateway gateway({m, session}, keys);
+    gateway.authenticate();
+    auto print = [&](const ManagedOrder& entry) {
+        std::cout << "ORDER " << m.symbol << " id=" << entry.order.id << " status=" << name(entry.report.state)
+                  << " filled=" << format(entry.report.filled) << std::endl;
+    };
+    auto sync = [&] {
+        gateway.sync_orders(print);
+        std::cout << "WATCH " << m.symbol << " ready active=" << gateway.orders().active_size() << std::endl;
+    };
+    sessions(m).watch(m, keys, gateway.orders(), seconds(seconds_to_run), sync, print, 3);
+    std::cout << "WATCH " << m.symbol << " final active=" << gateway.orders().active_size() << std::endl;
+}
+
+void demo(const Market& m, std::string_view cmd, Order order) {
+    auto keys = credentials(m);
+    Https session(m);
+    PublicApi api(m, session);
+    Gateway gateway(api, std::move(keys));
+    if (cmd=="snapshot") {
+        const auto snapshot=gateway.account_snapshot();
+        std::osyncstream(std::cout) << "SNAPSHOT " << m.traits().name << " " << m.symbol
+            << " assets=" << snapshot.balances.size() << " position_rows=" << snapshot.positions.size()
+            << " window_ms=" << duration_cast<milliseconds>(snapshot.completed-snapshot.started).count() << '\n';
+        return;
+    }
+    if (cmd == "account") {
+        gateway.authenticate();
+        std::osyncstream(std::cout) << "AUTH OK " << name(m.venue) << '\n';
+        return;
+    }
+    Journal journal(m);
+    if (cmd=="recover") {
+        const auto checked=gateway.restore(journal);
+        std::osyncstream(std::cout) << "RECOVER " << m.traits().name << " " << m.symbol
+            << " journal_ids=" << checked << " active=" << gateway.orders().active_size() << '\n';
+        return;
+    }
+    Report report;
+    if (cmd == "query" || cmd == "cancel") {
+        check_id(order.id);
+        report = cmd == "cancel" ? gateway.cancel(order) : gateway.query(order);
+    } else {
+        auto rules = gateway.prepare();
+        if (cmd == "cycle") order.id = journal.reserve(1).front();
+        auto quote = api.quote();
+        if (cmd == "cycle") order = sample_order(m, rules, quote, order.id);
+        check_order(m, order, rules, quote);
+        std::cout << "DEMO " << m.symbol << " id=" << order.id << " side="
+                  << (order.side == Side::buy ? "buy" : "sell") << " px=" << format(order.price)
+                  << " size=" << format(order.size) << std::endl;
+        if (cmd != "cycle") journal.record(order.id, "intent");
+        report = cmd == "cycle" ? gateway.cycle(order, quote) : gateway.place(order, quote);
+    }
+    std::cout << name(m.venue) << " id=" << order.id << " status=" << name(report.state)
+              << " filled=" << format(report.filled) << std::endl;
+    if (cmd != "query") journal.record(order.id, name(report.state), report.filled);
+    if (report.state == State::unknown || report.state == State::rejected ||
+        ((cmd == "cycle" || cmd == "cancel") && (report.state != State::canceled || report.filled)))
+        throw std::runtime_error("inspect demo order and any position before proceeding");
+}
+
+template<class F>
+int run_markets(std::string_view selector, const std::string& base, F task) {
+    std::vector<std::future<bool>> jobs;
+    for (auto v : venues) {
+        if (selector != "all" && name(v) != selector) continue;
+        jobs.push_back(std::async(std::launch::async, [=] {
+            try {
+                task(Market(v, base));
+                return true;
+            } catch (const std::exception& e) {
+                std::osyncstream(std::cerr) << "FAIL " << name(v) << " " << e.what() << '\n';
+                return false;
+            }
+        }));
+    }
+    if (jobs.empty()) throw std::invalid_argument("unknown market");
+    int code = 0;
+    for (auto& job : jobs) if (!job.get()) code = 1;
+    return code;
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    const std::string_view cmd = argc >= 2 ? argv[1] : "";
+    if (cmd=="markets" && argc==2) { list_markets(); return 0; }
+    if (cmd == "ws-cycle") {
+        if ((argc != 5 && argc != 6) || argv[argc-1] != "--submit-demo"sv)
+            throw std::invalid_argument("ws-cycle requires MARKET BASE [COUNT] --submit-demo");
+        require_session(argv[2],cmd);
+        const int n = argc == 6 ? count_arg(argv[4]) : 1;
+        if (n > 20) throw std::invalid_argument("demo cycle count limited to 20");
+        return run_markets(argv[2], argv[3], [n](const Market& m) {
+            sessions(m).cycle(m, credentials(m), n);
+        });
+    }
+    if ((cmd == "feed" || cmd == "sweep" || cmd == "watch") && argc >= 3 && argc <= 5) {
+        require_session(argv[2],cmd);
+        int n = argc == 5 ? count_arg(argv[4]) : (cmd == "watch" ? 30 : cmd == "sweep" ? 1 : 20);
+        return run_markets(argv[2], argc >= 4 ? argv[3] : "BTC", [=](const Market& m) {
+            if (cmd == "feed") return depth_feed(m, n);
+            if (cmd == "watch") return watch(m, n);
+            Https session(m);
+            paper_depth(m, PublicApi(m, session).rules(), n, true);
+        });
+    }
+    if (argc <= 5 && (cmd == "probe" || cmd == "paper")) {
+        int count = argc == 5 ? count_arg(argv[4]) : 3;
+        return run_markets(argc >= 3 ? argv[2] : "all", argc >= 4 ? argv[3] : "BTC",
+            [=](const Market& m) { (cmd == "paper" ? paper : probe)(m, count); });
+    }
+    if (cmd == "account" && argc == 3)
+        return run_markets(argv[2], "BTC", [](const Market& m) { demo(m, "account", {}); });
+    if (cmd=="snapshot" && argc==4 && argv[2]!="all"sv)
+        return run_markets(argv[2],argv[3],[](const Market& m) { demo(m,"snapshot",{}); });
+    if (cmd=="recover" && argc==4 && argv[2]!="all"sv)
+        return run_markets(argv[2],argv[3],[](const Market& m) { demo(m,"recover",{}); });
+    if (argc >= 5 && argv[2] != "all"sv) {
+        Order order;
+        const bool confirm = argv[argc-1] == "--submit-demo"sv;
+        if ((cmd == "query" && argc == 5) || (cmd == "cancel" && argc == 6 && confirm)) {
+            order.id = argv[4];
+            check_id(order.id);
+        } else if (cmd == "place" && confirm && (argc == 8 || (argc == 9 && argv[7] == "--reduce-only"sv))) {
+            if (argv[4] != "buy"sv && argv[4] != "sell"sv) throw std::invalid_argument("expected buy or sell");
+            order = {new_id(), argv[4] == "buy"sv ? Side::buy : Side::sell,
+                     decimal(argv[5]), decimal(argv[6]), argc == 9};
+        } else if (cmd != "cycle" || argc != 5 || !confirm) {
+            throw std::invalid_argument("invalid arguments or missing --submit-demo");
+        }
+        return run_markets(argv[2], argv[3], [=](const Market& m) { demo(m, cmd, order); });
+    }
+    std::cerr << "dualtrade markets\n"
+        "dualtrade probe|paper [all|MARKET] [BASE] [COUNT]\n"
+        "dualtrade feed|sweep MARKET [BASE] [DEPTH_COUNT]\n"
+        "dualtrade watch MARKET [BASE] [SECONDS]\n"
+        "dualtrade account all|MARKET\n"
+        "dualtrade snapshot MARKET BASE\n"
+        "dualtrade recover MARKET BASE\n"
+        "dualtrade cycle MARKET BASE --submit-demo\n"
+        "dualtrade ws-cycle MARKET BASE [COUNT] --submit-demo\n"
+        "dualtrade place MARKET BASE buy|sell PRICE SIZE [--reduce-only] --submit-demo\n"
+        "dualtrade query MARKET BASE ID\n"
+        "dualtrade cancel MARKET BASE ID --submit-demo\n"
+        "Run dualtrade markets to list supported operations.\n";
+    return 2;
+} catch (const std::exception& e) {
+    std::cerr << "error: " << e.what() << '\n';
+    return 1;
+}

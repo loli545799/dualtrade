@@ -61,11 +61,12 @@ struct Reconcile {
 };
 class RecoveryGate {
     Gateway& gateway_;
-    std::uint64_t generation_{};
+    std::uint64_t generation_{}, connection_{};
     bool subscribed_{};
 public:
     explicit RecoveryGate(Gateway& g):gateway_(g){disconnect();}
     void disconnect();
+    std::uint64_t connection() const noexcept {return connection_;}
     bool ready() const {return subscribed_ && !gateway_.recovery_required();}
     Reconcile subscribed();
     bool current(const Reconcile& batch) const {
@@ -74,14 +75,27 @@ public:
     bool complete(const Reconcile&);
 };
 
-// A deliberately bounded demo. Never replay a place or cancel, including
-// after losing the write callback. Only the original client ID is managed.
+// A detached cleanup owns a copy of the order, never the live OMS.
+// If a previous cancellation may have succeeded, first check its state.
+struct CloseOrder {
+    Order order;
+    Report previous;
+    bool check_first;
+    Report execute(Gateway& rest) const;
+};
+bool throttled(std::exception_ptr) noexcept;
+bool cancel_uncertain(std::exception_ptr) noexcept;
+
+// A placement has one lifetime attempt. A reconnected private session can
+// cancel only after a fresh REST reconciliation of this exact order.
 class DemoCycle {
     Gateway& gateway_;
     RiskLane& risk_;
     unsigned index_;
     ClientId id_;
-    bool attempted_{},cancel_sent_{},closed_{};
+    bool attempted_{},closed_{},stopping_{};
+    std::uint64_t canceled_on_{};
+    void settle(const ManagedOrder&);
 public:
     RecoveryGate gate;
     DemoCycle(Gateway& g,RiskLane& risk,unsigned index,ClientId id)
@@ -90,5 +104,7 @@ public:
     bool closed() const {return closed_;}
     bool quote(WsOrders&,const Quote&);
     void reconcile(WsOrders&);
+    std::optional<CloseOrder> stop(std::exception_ptr reason={});
+    void complete_close(Report);
 };
 } // namespace dt

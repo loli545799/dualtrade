@@ -31,6 +31,7 @@ struct Group {
     std::vector<std::unique_ptr<Channel>> channels;
     asio::steady_timer deadline{ctx.io},watchdog{ctx.io};
     std::exception_ptr failure;
+    std::function<void(std::exception_ptr)> after_stop;
     bool stopped{};
 
     Group(Context&,const Market&);

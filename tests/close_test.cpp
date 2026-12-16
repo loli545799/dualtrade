@@ -1,0 +1,142 @@
+#include "close_session.hpp"
+#include "ws_fixture.hpp"
+#include <iostream>
+
+namespace {
+using namespace dt;
+using namespace dt::okstream;
+namespace json=boost::json;
+#define CHECK(x) do { if (!(x)) throw std::runtime_error("close assertion line "+std::to_string(__LINE__)); } while(false)
+
+enum class Case { gap, already_canceled, filled, cancel_limit, query_limit, ws_limit,
+                  missing, timeout, terminal, ambiguous_ws, lost_write, stale_fill };
+
+struct Fake : ws_fixture::Mock {
+    Case mode;
+    int posts{},queries{};
+    Fixed qty{};
+    explicit Fake(Case c):mode(c){}
+    Reply send(const Request& req) override {
+        if (req.method=="POST") {
+            CHECK(req.path=="/api/v5/trade/cancel-order");
+            auto data=json::parse(req.body);
+            CHECK(data.at("clOrdId").as_string()==fixtures::id && data.at("instId").as_string()==m.symbol);
+            CHECK(++posts==1);
+            if (mode==Case::cancel_limit) return {429,"{}"};
+            if (mode==Case::lost_write) throw ApiError("disconnect after POST");
+            if (mode==Case::already_canceled || mode==Case::filled || mode==Case::missing)
+                return {200,R"({"code":"1","data":[{"sCode":"51400"}]})"};
+            return {200,R"({"code":"0","data":[)"+ws_fixture::row(fixtures::id)+"]}"};
+        }
+        CHECK(req.method=="GET");
+        if (req.path.starts_with("/api/v5/trade/orders-pending"))
+            return {200,R"({"code":"0","data":[]})"};
+        if (!req.path.starts_with("/api/v5/trade/order?")) return Mock::send(req);
+        ++queries;
+        CHECK(req.path.ends_with(fixtures::id));
+        if (mode==Case::query_limit) return {429,"{}"};
+        if (mode==Case::missing) return {200,R"({"code":"51603","data":[]})"};
+        bool filled=mode==Case::filled;
+        auto state=filled ? "filled" : "canceled";
+        return {200,json::serialize(json::object{{"code","0"},{"data",json::array{
+            json::object{{"instId",m.symbol},{"clOrdId",fixtures::id},{"state",state},
+                         {"accFillSz",format(filled ? qty : 0)}}}}})};
+    }
+};
+
+void close_at(Case mode) {
+    Fake api(mode);
+    Gateway g({api.m,api},fixtures::keys);
+    auto rules=g.prepare();
+    ProcessRisk risk;
+    RiskLane lane(risk);
+    DemoCycle cycle(g,lane,0,ClientId(fixtures::id));
+    unsigned placed=0,canceled=0;
+    WsOrders ws(g,[&](std::string frame){
+        auto op=json::parse(frame).at("op").as_string();
+        if (op=="order") ++placed;
+        else {CHECK(op=="cancel-order"); ++canceled;}
+    });
+    ws.receive(ws_fixture::subscribe(api.m),{});
+    auto batch=cycle.gate.subscribed();
+    batch.read(api.m,fixtures::keys,0,api);
+    CHECK(cycle.gate.complete(batch));
+    auto q=fixtures::quote(api.m.venue);
+    q.exchange_ms=now_ms()+g.clock_offset();
+    CHECK(cycle.quote(ws,q));
+    const auto order=g.orders().at(fixtures::id).order;
+    api.qty=order.size;
+    auto initial=risk.charged();
+    CHECK(initial==gross(order.price,order.size,rules.contract));
+    auto state=mode==Case::terminal ? State::canceled : mode==Case::stale_fill ? State::partial : State::live;
+    g.orders().apply(order,{state,mode==Case::stale_fill ? 1 : 0});
+    std::exception_ptr reason=std::make_exception_ptr(SequenceGap("injected market gap"));
+    if (mode==Case::timeout) reason={};
+    if (mode==Case::ws_limit) reason=std::make_exception_ptr(Throttled("injected private limit"));
+    if (mode==Case::ambiguous_ws) {
+        cycle.reconcile(ws);
+        CHECK(canceled==1);
+        auto reply=json::parse(ws_fixture::single_reply(fixtures::id));
+        reply.as_object()["code"]="1";
+        reply.at("data").at(0).as_object()["sCode"]="51400";
+        try {ws.receive(json::serialize(reply),{});CHECK(false);}
+        catch (const CancelUnconfirmed&){reason=std::current_exception();}
+        CHECK(cancel_uncertain(reason));
+    }
+    Context ctx;
+    Group group(ctx,api.m);
+    asio::thread_pool pool(1);
+    SessionClose cleanup;
+    const auto owner=std::this_thread::get_id();
+    cleanup.attach(group,cycle,pool,[&](const CloseOrder& plan) {
+        CHECK(std::this_thread::get_id()!=owner);
+        Gateway rest({api.m,api},fixtures::keys);
+        return plan.execute(rest);
+    });
+    group.stop(reason);
+    group.stop();
+    CHECK(!cycle.stop());
+    CHECK(!cycle.quote(ws,q));
+    pool.join();
+    auto error=cleanup.finish(cycle);
+    CHECK(!cleanup.finish(cycle));
+    CHECK(placed==1 && canceled==unsigned(mode==Case::ambiguous_ws));
+    const auto report=g.orders().at(fixtures::id).report;
+    if (mode==Case::ws_limit || mode==Case::cancel_limit || mode==Case::query_limit) {
+        CHECK(throttled(error ? error : reason));
+        CHECK(api.posts==int(mode!=Case::ws_limit) && api.queries==int(mode==Case::query_limit));
+        CHECK(!cycle.closed() && risk.charged()==initial);
+        return;
+    }
+    if (error) std::rethrow_exception(error);
+    if (mode==Case::missing || mode==Case::stale_fill) {
+        CHECK(!cycle.closed() && api.posts==1 && api.queries==3 && risk.charged()==initial);
+        CHECK(report.filled==(mode==Case::stale_fill ? 1 : 0));
+        return;
+    }
+    CHECK(api.posts==int(mode!=Case::terminal && mode!=Case::ambiguous_ws));
+    CHECK(api.queries==int(mode!=Case::terminal));
+    CHECK(cycle.closed() && report.state==(mode==Case::filled ? State::filled : State::canceled));
+    CHECK(risk.charged()==(mode==Case::filled ? initial : 0));
+}
+}
+
+int main(){
+    struct Limited : Transport {
+        int calls{};
+        Reply send(const Request&) override {
+            ++calls;
+            return {200,R"({"code":"50011","data":[]})"};
+        }
+    } http;
+    Reconcile sync;
+    sync.active.emplace_back(fixtures::id);
+    try {
+        sync.read(Market(Venue::okx_spot),fixtures::keys,0,http);
+        CHECK(false);
+    } catch (const Throttled&) {CHECK(http.calls==1);}
+    for (auto mode:{Case::gap,Case::already_canceled,Case::filled,Case::cancel_limit,Case::query_limit,
+                   Case::ws_limit,Case::missing,Case::timeout,Case::terminal,Case::ambiguous_ws,
+                   Case::lost_write,Case::stale_fill}) close_at(mode);
+    std::cout<<"PASS 12 offline stop cases, bounded REST cancel and authoritative terminal state\n";
+}

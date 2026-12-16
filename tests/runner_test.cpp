@@ -16,6 +16,7 @@ struct Exchange : Transport {
     unsigned queries{};
     bool fail{};
     std::string result="live";
+    Fixed filled{};
     explicit Exchange(Market value):m(std::move(value)){}
     Reply send(const Request& r) override {
         CHECK(r.method=="GET");
@@ -32,7 +33,7 @@ struct Exchange : Transport {
             CHECK(r.path.ends_with(fixtures::id));
             if (fail) return {200,R"({"code":"51603","data":[]})"};
             return {200,json::serialize(json::object{{"code","0"},{"data",json::array{
-                json::object{{"instId",m.symbol},{"clOrdId",fixtures::id},{"state",result},{"accFillSz","0"}}}}})};
+                json::object{{"instId",m.symbol},{"clOrdId",fixtures::id},{"state",result},{"accFillSz",format(filled)}}}}})};
         }
         return base.send(r);
     }
@@ -84,10 +85,11 @@ void fault(unsigned mode) {
         cycle.reconcile(*ws);
     };
     CHECK(orders==1 && ws->outstanding()==1);
-    if (mode==1) {
+    if (mode==1 || mode==4 || mode==5) {
         push("live",1);
         CHECK(cancels==1);
-        api.result="canceled";
+        if (mode==1) api.result="canceled";
+        if (mode==5) {api.result="partially_filled";api.filled=1;}
     }
     cycle.gate.disconnect();
     ws.reset();
@@ -110,6 +112,22 @@ void fault(unsigned mode) {
     CHECK(cycle.gate.complete(fresh) && cycle.gate.ready());
     cycle.reconcile(*ws);
     CHECK(!cycle.quote(*ws,api.tick()));
+    if (mode==4 || mode==5) {
+        CHECK(cancels==2 && ws->outstanding()==1);
+        // A second GET in the same socket generation cannot authorize another cancel.
+        CHECK(cycle.gate.complete(read()));
+        cycle.reconcile(*ws);
+        CHECK(cancels==2);
+        ws->receive(ws_fixture::single_reply(fixtures::id),{});
+        cycle.reconcile(*ws);
+        CHECK(!cycle.closed() && cancels==2 && risk.charged()>0);
+        ws->receive(api.push(o,"canceled",api.filled,5),{});
+        cycle.reconcile(*ws);
+        CHECK(cycle.closed() && orders==1 && cancels==2);
+        CHECK(risk.charged()==gross(o.price,api.filled,unit));
+        CHECK(g.orders().at(o.id).report.state==State::canceled);
+        return;
+    }
     push("canceled",5);
     push("live",2);
     CHECK(orders==1 && cancels==(mode==2 ? 0u : 1u) && api.queries>=2);
@@ -193,8 +211,8 @@ auto replay(unsigned n) {
 }
 int main(){
     budget();
-    for (unsigned i=0;i<4;++i) fault(i);
+    for (unsigned i=0;i<6;++i) fault(i);
     auto expected=replay(1);
     for (unsigned i=0;i<10;++i) CHECK(replay(3)==expected);
-    std::cout<<"PASS 12 symbols, 1 vs 3 workers, 4 recovery cases, risk backpressure\n";
+    std::cout<<"PASS 12 symbols, 1 vs 3 workers, 6 recovery cases, risk backpressure\n";
 }

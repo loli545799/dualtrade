@@ -1,7 +1,7 @@
 #include "ws_cycle.hpp"
 #include "dualtrade/builtin.hpp"
 #include "dualtrade/journal.hpp"
-#include "dualtrade/ws_orders.hpp"
+#include "dualtrade/runner.hpp"
 
 #include <chrono>
 #include <iostream>
@@ -40,27 +40,6 @@ void print(const Market& m, const Sample& s) {
         << " server_us=" << s.server_us << '\n';
 }
 
-// A connection failure need not mean the order failed. Only consider the
-// current batch's IDs, never retry a placement, and never touch unrelated orders.
-void recover(Gateway& rest, const Order& order,bool cancel_attempted) {
-    std::cerr << "WS interrupted, reconciling id=" << order.id << '\n';
-    try {
-        auto report = rest.query(order);
-        if (terminal(report.state)) return;
-    } catch (const Throttled&) {
-        throw;
-    } catch (const std::exception&) {
-        // A just-submitted order may not be visible to REST yet.
-    }
-    if (cancel_attempted) {
-        std::cerr<<"cancel already attempted, inspect order with recover, no automatic retry\n";
-        return;
-    }
-    auto result = rest.cancel(order);
-    if (!terminal(result.state) || result.filled)
-        std::cerr << "inspect demo order id=" << order.id << " status=" << name(result.state)
-                  << " filled=" << format(result.filled) << '\n';
-}
 } // namespace
 
 void ws_cycle(const Market& market, const Keys& keys, int count,unsigned sources) {
@@ -142,15 +121,26 @@ void ws_cycle(const Market& market, const Keys& keys, int count,unsigned sources
         persist();
         throw;
     } catch (...) {
+        auto reason=std::current_exception();
         if (active()) {
-            const auto* known = gateway.orders().find(ids[index]);
+            const auto* known=gateway.orders().find(ids[index]);
             if (known && !terminal(known->report.state)) {
                 try {
-                    recover(gateway, known->order,samples[index].cancel!=Time{});
+                    auto result=CloseOrder{known->order,known->report,samples[index].cancel!=Time{}}.execute(gateway);
+                    if (!terminal(result.state) || result.filled)
+                        std::cerr<<"inspect demo order id="<<known->order.id
+                                 <<" state="<<name(result.state)<<" filled="<<format(result.filled)<<'\n';
                 } catch (...) {
                     persist();
                     throw;
                 }
+            }
+            if (known && cancel_uncertain(reason) && known->report.state==State::canceled &&
+                !known->report.filled && index+1==ids.size()) {
+                persist();
+                std::cout<<"WS_CYCLE "<<market.symbol<<" id="<<known->order.id
+                         <<" status=canceled filled=0 confirmed_by=reconciliation\n";
+                return; // No fabricated cancel ACK latency for a REST confirmation.
             }
         }
         persist();

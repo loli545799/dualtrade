@@ -1,6 +1,6 @@
 #include "dualtrade/runner.hpp"
 #include "dualtrade/journal.hpp"
-#include "okx_group.hpp"
+#include "close_session.hpp"
 #include <boost/asio/thread_pool.hpp>
 #include <iostream>
 #include <filesystem>
@@ -10,8 +10,8 @@
 namespace dt {
 namespace {
 using namespace okstream;
-// One instrument per stable object. REST helpers get immutable arguments
-// and own their HTTP sessions. The OMS never leaves the WS executor.
+// The live OMS never leaves its executor. REST work uses snapshots and
+// independently owned HTTPS sessions, including the final cancellation.
 struct Instrument {
     const Market& market;
     const Keys* keys;
@@ -25,6 +25,10 @@ struct Instrument {
     std::unique_ptr<DemoCycle> cycle;
     std::unique_ptr<WsOrders> router;
     Channel* channel{};
+    SessionClose cleanup;
+    // Only the serial REST executor touches this flag. A late GET can be
+    // throttled after the owning group has already scheduled its cleanup.
+    std::shared_ptr<bool> rest_limited;
     WsHooks hooks;
     std::mutex& journal_lock;
     std::string id;
@@ -56,6 +60,13 @@ struct Instrument {
             id=journal.reserve(1).front();
         }
         cycle=std::make_unique<DemoCycle>(*gateway,risk,index,ClientId(id));
+        rest_limited=std::make_shared<bool>(false);
+        cleanup.attach(sockets,*cycle,*background,[m=market,k=*keys,limited=rest_limited](const CloseOrder& plan) {
+            if (*limited) throw Throttled("cleanup suppressed after REST throttling");
+            Https connection(m);
+            Gateway rest({m,connection},k);
+            return plan.execute(rest);
+        });
         hooks.quote=[this](WsOrders& ws,const Quote& q){if (cycle->quote(ws,q)) arm();};
         channel=&sockets.add("/ws/v5/private",subscribe(market,"orders"),[this](auto msg,auto){
             bool ready=router->ready();
@@ -99,12 +110,16 @@ struct Instrument {
         auto& io=sockets.ctx.io;
         // Keep io.run() alive through the final post, even on timeout.
         asio::post(*background,[this,guard=asio::make_work_guard(io),batch=std::move(batch),
-                                m=market,k=*keys,offset=gateway->clock_offset()]() mutable {
+                                m=market,k=*keys,offset=gateway->clock_offset(),limited=rest_limited]() mutable {
             std::exception_ptr error;
             try {
+                if (*limited) throw Throttled("REST reconciliation paused");
                 Https reads(m);
                 batch.read(m,k,offset,reads);
-            } catch (...) {error=std::current_exception();}
+            } catch (...) {
+                error=std::current_exception();
+                if (throttled(error)) *limited=true;
+            }
             asio::post(guard.get_executor(),[this,batch=std::move(batch),error]{
                 if (sockets.stopped || !cycle->gate.current(batch)) return;
                 try {
@@ -133,17 +148,26 @@ struct Instrument {
             if (ticks<limit) throw ApiError("public multi timed out");
             return;
         }
+        auto cleanup_error=cleanup.finish(*cycle);
         auto entry=gateway->orders().find(id);
         auto state=entry ? name(entry->report.state) : std::string_view("unused");
         auto filled=entry ? entry->report.filled : 0;
+        if (entry && !terminal(entry->report.state)) {
+            state="unknown";
+            std::osyncstream(std::cerr)<<market.symbol<<" UNRESOLVED id="<<id
+                <<" last_state="<<name(entry->report.state)<<" retained risk, inspect demo orders\n";
+        }
         {
             std::lock_guard guard(journal_lock);
             Journal(market).record(id,state,filled);
         }
         out<<" id="<<id<<" status="<<state<<" filled="<<format(filled)<<'\n';
         latency.print(out,market.symbol);
+        if (cleanup_error) std::rethrow_exception(cleanup_error);
+        const bool confirmed=cycle->closed() && entry && entry->report.state==State::canceled && !filled;
+        if (confirmed && cancel_uncertain(sockets.failure)) return;
         if (sockets.failure) std::rethrow_exception(sockets.failure);
-        if (!cycle->closed() || !cycle->gate.ready() || !entry || entry->report.state!=State::canceled || filled)
+        if (!confirmed || !cycle->gate.ready())
             throw ApiError("multi incomplete or filled, inspect demo orders and positions");
     }
 };
@@ -165,6 +189,8 @@ void run_multi(std::span<const Symbol> symbols,const MultiOptions& opts,const Ke
             for (auto& instrument:instruments) instrument->sockets.start(until);
             ctx.io.run();
         } catch (...) {failure=std::current_exception();}
+        // Also cover exceptions escaping io.run() before a normal Group::stop.
+        for (auto& instrument:instruments) instrument->sockets.stop(failure);
         if (background) background->join();
         for (auto& instrument:instruments) {
             try {instrument->finish();}

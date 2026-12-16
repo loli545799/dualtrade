@@ -11,6 +11,8 @@ namespace dt {
 // Login and subscription are shared with the order feed. Acknowledgements
 // confirm request handling, while only the orders channel confirms execution.
 struct WsHooks;
+// A correlated cancellation failure may mean filled, canceled or missing.
+struct CancelUnconfirmed : ApiError {using ApiError::ApiError;};
 struct WsAck {
     Action action;
     std::string id;

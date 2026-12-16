@@ -328,8 +328,12 @@ WireStatus WsOrders::try_receive(std::string_view message,const WsHooks& hooks) 
     if (code==50011 || code==50061) throw_okx_error(code);
     auto row=wire::single(root);
     std::int64_t status;
-    if (!row || wire::text(*row,"clOrdId")!=id || !wire::integer(wire::field(*row,"sCode"),status))
-        return bad();
+    if (!row || !wire::integer(wire::field(*row,"sCode"),status)) return bad();
+    if (status==50011 || status==50061) throw_okx_error(status);
+    auto returned=wire::text(*row,"clOrdId");
+    if (action==Action::cancel && (status==51400 || code==51400) && (returned.empty() || returned==id))
+        throw CancelUnconfirmed("ambiguous OKX cancellation, query original order");
+    if (returned!=id) return bad();
     auto& entry=gateway_.orders_.at(id);
     if (code || status) {
         // Only a correlated refusal can close an unknown placement.

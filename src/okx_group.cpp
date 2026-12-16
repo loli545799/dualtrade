@@ -48,6 +48,9 @@ void Group::stop(std::exception_ptr reason) {
         c->retry.cancel();
         if (auto old=std::exchange(c->active,{})) old->close();
     }
+    if (after_stop) {
+        try {after_stop(failure);} catch (...) {if (!failure) failure=std::current_exception();}
+    }
 }
 void Group::fail(Channel& ch,std::exception_ptr reason) try {
     if (stopped || !ch.active) return;

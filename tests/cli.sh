@@ -46,3 +46,11 @@ denied 'select okx' ws-cycle binance-spot BTC --submit-demo
 denied 'limited to 20' ws-cycle okx-spot BTC 21 --submit-demo
 denied 'count' ws-cycle okx-spot BTC 0 --submit-demo
 denied 'missing DT_OKX_DEMO_KEY' ws-cycle okx-swap BTC --submit-demo
+denied 'missing DT_OKX_DEMO_KEY' multi okx-swap BTC,ETH 2 --dual --submit-demo
+denied 'select okx' multi binance-spot BTC,ETH 2
+denied 'duplicate symbol' multi okx-spot BTC,BTC 1
+denied 'invalid multi options' multi okx-spot BTC 2
+denied 'count' multi okx-spot BTC:0 1
+denied 'unknown or duplicate' multi okx-spot BTC 1 --submit-demo --pin
+denied 'tick count is public-only' multi okx-spot BTC 1 10 --submit-demo
+denied 'select okx' probe binance-spot BTC 1 --dual

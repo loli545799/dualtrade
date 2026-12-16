@@ -47,6 +47,9 @@ load_okx_demo() {
     for key in "${!fields[@]}"; do export "$key=${fields[$key]}"; done
 }
 case "${1:-}" in
+    multi)
+        if [[ ${!#} != --submit-demo ]]; then exec ./build/dualtrade "$@"; fi
+        ;;
     account|snapshot|recover|watch|query|place|cancel|cycle|ws-cycle) ;;
     *) printf 'usage: scripts/demo.sh account MARKET or a demo order command\n' >&2; exit 2 ;;
 esac

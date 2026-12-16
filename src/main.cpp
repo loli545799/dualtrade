@@ -258,6 +258,40 @@ int run_markets(std::string_view selector, const std::string& base, F task) {
 int main(int argc, char** argv) try {
     const std::string_view cmd = argc >= 2 ? argv[1] : "";
     if (cmd=="markets" && argc==2) { list_markets(); return 0; }
+    if (cmd=="multi") {
+        if (argc<5) throw std::invalid_argument("multi MARKET BASE[,BASE...] WORKERS [COUNT] [--pin] [--dual] [--submit-demo]");
+        require_session(argv[2],"ws-cycle");
+        MultiOptions options;
+        options.workers=count_arg(argv[4]);
+        bool submit=argv[argc-1]=="--submit-demo"sv;
+        if (submit) --argc;
+        int next=5;
+        if (next<argc && !std::string_view(argv[next]).starts_with("--")) {
+            if (submit) throw std::invalid_argument("tick count is public-only");
+            options.ticks=count_arg(argv[next++]);
+        }
+        for (;next<argc;++next) {
+            if (argv[next]=="--pin"sv && !options.pin) options.pin=true;
+            else if (argv[next]=="--dual"sv && options.sources==1) options.sources=2;
+            else throw std::invalid_argument("unknown or duplicate multi option");
+        }
+        std::vector<Symbol> symbols;
+        std::string_view list=argv[3];
+        for (;;) {
+            auto token=list.substr(0,list.find(','));
+            auto split=token.find(':');
+            auto weight=split==token.npos ? 1u : unsigned(count_arg(token.substr(split+1)));
+            symbols.push_back({Exchanges::make(argv[2],std::string(token.substr(0,split))),weight});
+            if (symbols.size()>max_symbols) throw std::invalid_argument("too many symbols");
+            if (token.size()==list.size()) break;
+            list.remove_prefix(token.size()+1);
+        }
+        if (submit) {
+            auto keys=credentials(symbols.front().market);
+            run_multi(symbols,options,&keys);
+        } else run_multi(symbols,options);
+        return 0;
+    }
     unsigned sources=1;
     if ((cmd=="probe" || cmd=="feed" || cmd=="ws-cycle") && argc>2) {
         int last=argc-1-(cmd=="ws-cycle" && argv[argc-1]=="--submit-demo"sv);
@@ -316,6 +350,7 @@ int main(int argc, char** argv) try {
         return run_markets(argv[2], argv[3], [=](const Market& m) { demo(m, cmd, order); });
     }
     std::cerr << "dualtrade markets\n"
+        "dualtrade multi MARKET BASE[:WEIGHT][,BASE...] WORKERS [COUNT] [--pin] [--dual] [--submit-demo]\n"
         "dualtrade probe|paper [all|MARKET] [BASE] [COUNT]\n"
         "dualtrade feed|sweep MARKET [BASE] [DEPTH_COUNT]\n"
         "dualtrade watch MARKET [BASE] [SECONDS]\n"

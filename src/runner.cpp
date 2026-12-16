@@ -130,7 +130,7 @@ Reconcile RecoveryGate::subscribed() {
     return {++generation_,gateway_.orders_.active(),{},{}};
 }
 bool RecoveryGate::complete(const Reconcile& batch) {
-    if (!subscribed_ || batch.generation!=generation_) return false;
+    if (!current(batch)) return false;
     ++generation_;
     if (batch.active.size()!=batch.replies.size()) throw ApiError("incomplete reconciliation");
     const auto& market=gateway_.api_.market;

@@ -68,6 +68,9 @@ public:
     void disconnect();
     bool ready() const {return subscribed_ && !gateway_.recovery_required();}
     Reconcile subscribed();
+    bool current(const Reconcile& batch) const {
+        return subscribed_ && generation_==batch.generation;
+    }
     bool complete(const Reconcile&);
 };
 

@@ -14,7 +14,7 @@ add_library(trading src/latency.cpp src/runner.cpp src/wire.cpp src/market.cpp s
                     src/depth.cpp src/manager.cpp src/matching.cpp src/ws_orders.cpp src/journal.cpp)
 target_include_directories(trading PUBLIC include)
 target_link_libraries(trading PUBLIC Boost::json OpenSSL::Crypto Threads::Threads)
-add_library(network src/http.cpp src/stream.cpp src/okx_stream.cpp src/okx_group.cpp)
+add_library(network src/multi.cpp src/http.cpp src/stream.cpp src/okx_stream.cpp src/okx_group.cpp)
 target_link_libraries(network PUBLIC trading OpenSSL::SSL)
 add_executable(dualtrade src/main.cpp src/ws_cycle.cpp)
 target_link_libraries(dualtrade PRIVATE network)

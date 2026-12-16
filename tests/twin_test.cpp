@@ -39,6 +39,16 @@ int main(){
     CHECK(bbo.drop(0,emit)==Merge::more && bbo.drop(1,emit)==Merge::gap);
     frame(0,2);
     CHECK(received.back()==2);
+    CHECK(bbo.buffered()>0);
+    Twin<Quote> latest(2);
+    latest.latest_only();
+    received.clear();
+    for (auto [i,seq]:{std::pair{0,10},std::pair{1,10},std::pair{0,23},std::pair{1,15},std::pair{1,23}}) {
+        Quote q;
+        q.sequence=seq;
+        latest.accept(i,q.sequence,{},false,Clock::now(),q,emit);
+    }
+    CHECK(!latest.buffered() && (received==std::vector<std::uint64_t>{10,23}));
     Twin<BookPacket,4> books(2);
     DepthBook book(m);
     BookPacket packet{};

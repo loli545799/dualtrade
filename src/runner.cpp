@@ -55,7 +55,7 @@ void RiskLane::settle(unsigned symbol,Fixed retained,State state) {
 
 RiskSummary run_workers(std::span<const Symbol> symbols,const MultiOptions& opts,const WorkerTask& task) {
     if (!opts.workers || opts.workers>symbols.size() || symbols.size()>max_symbols ||
-        !opts.sources || opts.sources>2 || !opts.ticks) throw std::invalid_argument("invalid multi options");
+        !opts.sources || opts.sources>2 || !opts.ticks || (opts.latest_only && opts.sources!=2)) throw std::invalid_argument("invalid multi options");
     std::array<unsigned,max_symbols> weights{};
     for (unsigned i=0;i<symbols.size();++i) {
         const auto& s=symbols[i];

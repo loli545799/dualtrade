@@ -46,6 +46,8 @@ template<class T,unsigned Window=64> class Twin {
     std::unique_ptr<Item[]> held_;
     std::size_t count_{};
     unsigned sources_;
+    bool latest_only_{};
+    std::uint64_t buffered_{};
     bool online_[2]{};
     std::uint64_t high_[2]{};
     std::optional<std::uint64_t> last_;
@@ -76,6 +78,10 @@ public:
         online_[0]=true;
         online_[1]=sources==2;
     }
+    // BBO snapshots are self-contained. This option intentionally drops a
+    // delayed older quote when the fastest stream already advanced.
+    void latest_only() requires std::is_same_v<T,Quote> { latest_only_=true; }
+    std::uint64_t buffered() const {return buffered_;}
     unsigned sources() const {return sources_;}
     bool online(unsigned i) const {return i<sources_ && online_[i];}
     void reset() {
@@ -100,7 +106,7 @@ public:
         if (prev && seq<*prev && prev==last_) return Merge::gap; // new epoch
         if ((last_ && seq<=*last_) || (snapshot && last_)) return drain(emit);
         if (!last_ && prev) return Merge::gap;
-        if (!last_ || (prev ? prev==last_ : (seq-*last_==1 || (!count_ && passed(seq-1))))) {
+        if (!last_ || latest_only_ || (prev ? prev==last_ : (seq-*last_==1 || (!count_ && passed(seq-1))))) {
             last_=seq;
             if (!emit(value,read)) return Merge::stop;
         } else {
@@ -108,6 +114,7 @@ public:
             for (std::size_t j=0;j<count_;++j)
                 if (held_[j].seq==seq) return drain(emit);
             if (count_==Window) return Merge::gap;
+            ++buffered_;
             held_[count_++]={seq,prev,read,value};
         }
         return drain(emit);

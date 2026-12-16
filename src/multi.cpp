@@ -40,6 +40,7 @@ struct Instrument {
                  router->on_quote(hooks,q,read,latency);
              return !cycle->closed();
          },true),background(pool),journal_lock(lock) {
+        if (options.latest_only) quotes.pair.latest_only();
         if (!keys) return;
         http=std::make_unique<Https>(market);
         gateway=std::make_unique<Gateway>(PublicApi(market,*http),*keys);
@@ -126,7 +127,7 @@ struct Instrument {
     void finish() {
         quotes.print();
         std::osyncstream out(std::cout);
-        out<<"SYMBOL "<<market.symbol<<" worker="<<lane<<" ticks="<<ticks;
+        out<<"SYMBOL "<<market.symbol<<" worker="<<lane<<" ticks="<<ticks<<" buffered="<<quotes.pair.buffered();
         if (!keys) {
             out<<'\n';
             if (sockets.failure) std::rethrow_exception(sockets.failure);
@@ -173,7 +174,7 @@ void run_multi(std::span<const Symbol> symbols,const MultiOptions& opts,const Ke
         if (failure) std::rethrow_exception(failure);
     });
     std::cout<<"MULTI symbols="<<symbols.size()<<" workers="<<opts.workers<<" pinned="<<opts.pin
-             <<" sources="<<opts.sources<<" demo="<<(demo!=nullptr)<<" admitted="<<summary.reservations
+             <<" sources="<<opts.sources<<" latest_only="<<opts.latest_only<<" demo="<<(demo!=nullptr)<<" admitted="<<summary.reservations
              <<" closed="<<summary.closed<<" charged_usdt="<<format(summary.charged)<<'\n';
 }
 } // namespace dt

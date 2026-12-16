@@ -54,3 +54,5 @@ denied 'count' multi okx-spot BTC:0 1
 denied 'unknown or duplicate' multi okx-spot BTC 1 --submit-demo --pin
 denied 'tick count is public-only' multi okx-spot BTC 1 10 --submit-demo
 denied 'select okx' probe binance-spot BTC 1 --dual
+denied 'unknown or duplicate' multi okx-spot BTC 1 --dual --dual-first
+denied 'missing DT_OKX_DEMO_KEY' multi okx-swap BTC,ETH 2 --dual-first --submit-demo

@@ -10,7 +10,7 @@ struct Symbol {
 };
 struct MultiOptions {
     unsigned workers=1, sources=1, ticks=20;
-    bool pin=false;
+    bool pin=false, latest_only=false;
 };
 struct RiskReport {
     unsigned symbol;

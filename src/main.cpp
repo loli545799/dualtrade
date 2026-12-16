@@ -24,6 +24,22 @@ int count_arg(std::string_view s) {
     return n;
 }
 
+std::vector<int> cpu_list(std::string_view text) {
+    std::vector<int> cpus;
+    for (;;) {
+        auto part=text.substr(0,text.find(','));
+        int cpu{};
+        auto end=part.data()+part.size();
+        auto parsed=std::from_chars(part.data(),end,cpu);
+        if (parsed.ec!=std::errc{} || parsed.ptr!=end || cpu<0 || part.front()=='-')
+            throw std::invalid_argument("invalid CPU list");
+        if (cpus.size()>=max_symbols) throw std::invalid_argument("too many CPUs");
+        cpus.push_back(cpu);
+        if (part.size()==text.size()) return cpus;
+        text.remove_prefix(part.size()+1);
+    }
+}
+
 void probe(const Market& m, int count,unsigned sources) {
     Https session(m);
     PublicApi api(m, session);
@@ -259,7 +275,7 @@ int main(int argc, char** argv) try {
     const std::string_view cmd = argc >= 2 ? argv[1] : "";
     if (cmd=="markets" && argc==2) { list_markets(); return 0; }
     if (cmd=="multi") {
-        if (argc<5) throw std::invalid_argument("multi MARKET BASE[,BASE...] WORKERS [COUNT] [--pin] [--dual|--dual-first] [--submit-demo]");
+        if (argc<5) throw std::invalid_argument("multi MARKET BASE[,BASE...] WORKERS [COUNT] [--pin|--cpus LIST] [--dual|--dual-first] [--submit-demo]");
         require_session(argv[2],"ws-cycle");
         MultiOptions options;
         options.workers=count_arg(argv[4]);
@@ -272,6 +288,15 @@ int main(int argc, char** argv) try {
         }
         for (;next<argc;++next) {
             if (argv[next]=="--pin"sv && !options.pin) options.pin=true;
+            else if (!options.pin && (argv[next]=="--cpus"sv || std::string_view(argv[next]).starts_with("--cpus="))) {
+                std::string_view arg=argv[next];
+                if (arg=="--cpus") {
+                    if (++next>=argc) throw std::invalid_argument("missing CPU list");
+                    arg=argv[next];
+                } else arg.remove_prefix(7);
+                options.cpus=cpu_list(arg);
+                options.pin=true;
+            }
             else if ((argv[next]=="--dual"sv || argv[next]=="--dual-first"sv) && options.sources==1) {
                 options.sources=2;
             }
@@ -352,7 +377,7 @@ int main(int argc, char** argv) try {
         return run_markets(argv[2], argv[3], [=](const Market& m) { demo(m, cmd, order); });
     }
     std::cerr << "dualtrade markets\n"
-        "dualtrade multi MARKET BASE[:WEIGHT][,BASE...] WORKERS [COUNT] [--pin] [--dual|--dual-first] [--submit-demo]\n"
+        "dualtrade multi MARKET BASE[:WEIGHT][,BASE...] WORKERS [COUNT] [--pin|--cpus LIST] [--dual|--dual-first] [--submit-demo]\n"
         "dualtrade probe|paper [all|MARKET] [BASE] [COUNT]\n"
         "dualtrade feed|sweep MARKET [BASE] [DEPTH_COUNT]\n"
         "dualtrade watch MARKET [BASE] [SECONDS]\n"

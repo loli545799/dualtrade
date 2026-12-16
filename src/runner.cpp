@@ -1,7 +1,7 @@
 #include "dualtrade/runner.hpp"
 #include "adapter_support.hpp"
 #include "wire.hpp"
-#include "replay_linux.hpp"
+#include "affinity.hpp"
 #include <thread>
 
 namespace dt {
@@ -66,7 +66,8 @@ RiskSummary run_workers(std::span<const Symbol> symbols,const MultiOptions& opts
         weights[i]=s.weight;
     }
     const auto owners=assign_shards(weights,opts.workers);
-    auto cpus=opts.pin ? profile::allowed_cpus(opts.workers) : std::vector<int>{};
+    auto cpus=opts.pin || !opts.cpus.empty()
+        ? profile::select_cpus(profile::affinity(),opts.workers,opts.cpus) : std::vector<int>{};
     ProcessRisk risk;
     std::vector<std::unique_ptr<RiskLane>> lanes;
     std::vector<std::vector<unsigned>> work(opts.workers);
@@ -91,7 +92,7 @@ RiskSummary run_workers(std::span<const Symbol> symbols,const MultiOptions& opts
     try {
         for (unsigned i=0;i<opts.workers;++i) workers.emplace_back([&,i] {
             try {
-                if (opts.pin) profile::pin(cpus[i]);
+                if (!cpus.empty()) profile::pin(cpus[i]);
                 task(i,work[i],*lanes[i]);
             } catch (...) {errors[i]=std::current_exception();}
             while (!lanes[i]->flush()) std::this_thread::yield();

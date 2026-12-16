@@ -4,7 +4,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <linux/perf_event.h>
-#include <sched.h>
+#include "affinity.hpp"
 #include <stdexcept>
 #include <system_error>
 #include <sys/ioctl.h>
@@ -13,25 +13,6 @@
 #include <vector>
 
 namespace dt::profile {
-inline std::vector<int> allowed_cpus(unsigned threads) {
-    cpu_set_t mask;
-    if (::sched_getaffinity(0,sizeof(mask),&mask))
-        throw std::system_error(errno,std::generic_category(),"read CPU mask");
-    std::vector<int> cpus;
-    for (int i=0; i<CPU_SETSIZE && cpus.size()<threads; ++i)
-        if (CPU_ISSET(i,&mask)) cpus.push_back(i);
-    if (cpus.size()!=threads) throw std::runtime_error("insufficient CPUs for --pin");
-    return cpus;
-}
-
-inline void pin(int cpu) {
-    cpu_set_t target;
-    CPU_ZERO(&target);
-    CPU_SET(cpu,&target);
-    if (::sched_setaffinity(0,sizeof(target),&target))
-        throw std::system_error(errno,std::generic_category(),"pin replay thread");
-}
-
 // A single group on the calling thread avoids mixing different sampling
 // windows. Never silently substitute wall-clock estimates for PMU counts.
 class Counters {

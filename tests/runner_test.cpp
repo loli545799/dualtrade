@@ -1,5 +1,6 @@
 #include "dualtrade/runner.hpp"
 #include "ws_fixture.hpp"
+#include "affinity.hpp"
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
 #include <barrier>
@@ -136,6 +137,29 @@ void fault(unsigned mode) {
     CHECK(cycle.closed() && !risk.charged() && g.orders().at(fixtures::id).report.state==State::canceled);
 }
 
+void affinity_test() {
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    CPU_SET(0,&mask);
+    CHECK(profile::select_cpus(mask,1)==std::vector<int>{0});
+    CPU_SET(2,&mask);
+    CPU_SET(6,&mask);
+    auto automatic=profile::select_cpus(mask,2);
+    CHECK((automatic==std::vector<int>{2,6}));
+    auto spare=profile::helper_mask(mask,automatic);
+    CHECK(CPU_COUNT(&spare)==1 && CPU_ISSET(0,&spare));
+    auto all=profile::select_cpus(mask,3);
+    CHECK(all.back()==0 && CPU_COUNT(&mask)==3);
+    auto shared=profile::helper_mask(mask,all);
+    CHECK(CPU_EQUAL(&mask,&shared));
+    std::vector<int> explicit_ids{6,0};
+    CHECK(profile::select_cpus(mask,2,explicit_ids)==explicit_ids);
+    for (auto ids:{std::array{6,6},std::array{1,2},std::array{0,-1}}) {
+        try {profile::select_cpus(mask,2,ids);CHECK(false);}
+        catch(const std::invalid_argument&){}
+    }
+}
+
 void budget() {
     CHECK(gross(1,1,1)==1 && gross(100*unit,2*unit,unit/100)==2*unit);
     ProcessRisk risk;
@@ -222,13 +246,14 @@ auto replay(unsigned n,unsigned seed) {
     std::array<Trace,12> result;
     std::array<std::atomic<unsigned>,std::size(rounds)> wins{};
     std::barrier clock_step(n);
-    std::array<unsigned,4> switches{};
+    std::array<unsigned,4> switches{},owned{};
     auto summary=run_workers(symbols,{n},[&](unsigned lane,auto ids,RiskLane& risk){
         struct Leave {
             std::barrier<>& barrier;
             ~Leave() {barrier.arrive_and_drop();}
         } leave{clock_step};
         boost::asio::io_context ctx(1);
+        owned[lane]=ids.size();
         std::array<std::unique_ptr<ReplaySymbol>,12> sessions;
         for (auto id:ids) sessions[id]=std::make_unique<ReplaySymbol>(symbols[id].market,result[id]);
         std::mt19937 rng(seed+lane);
@@ -266,13 +291,14 @@ auto replay(unsigned n,unsigned seed) {
             CHECK(s.gateway.orders().at(s.order.id).report.state==State::filled && s.trace.filled==s.order.size);
         }
     });
-    for (unsigned i=0;i<n;++i) CHECK(switches[i]>1);
+    for (unsigned i=0;i<n;++i) CHECK(owned[i] && switches[i]>owned[i]);
     for (unsigned r=0;r<std::size(rounds);++r) CHECK(wins[r]==rounds[r].successes);
     CHECK(summary.reservations==3 && summary.closed==3 && summary.charged==demo_cap);
     return result;
 }
 }
 int main(){
+    affinity_test();
     budget();
     for (unsigned i=0;i<6;++i) fault(i);
     constexpr unsigned seed=0x4171;

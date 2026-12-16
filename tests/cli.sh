@@ -60,3 +60,9 @@ denied 'missing DT_OKX_DEMO_KEY' ws-cycle okx-swap BTC 1 --dual-first --submit-d
 denied 'missing DT_OKX_DEMO_KEY' ws-cycle okx-spot BTC --dual --submit-demo
 denied 'requires MARKET' ws-cycle okx-swap BTC --dual-first
 denied 'select okx' probe binance-spot BTC 1 --dual-first
+denied 'CPU count' multi okx-spot BTC,ETH 2 --cpus 0
+denied 'invalid CPU list' multi okx-spot BTC,ETH 2 --cpus=1,
+denied 'invalid CPU list' multi okx-spot BTC 1 --cpus=-1
+denied 'outside allowed mask' multi okx-spot BTC 1 --cpus=999999
+denied 'unknown or duplicate' multi okx-spot BTC 1 --pin --cpus 0
+denied 'missing CPU list' multi okx-spot BTC 1 --cpus

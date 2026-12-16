@@ -1,6 +1,7 @@
 #include "dualtrade/runner.hpp"
 #include "dualtrade/journal.hpp"
 #include "close_session.hpp"
+#include "affinity.hpp"
 #include <boost/asio/thread_pool.hpp>
 #include <iostream>
 #include <filesystem>
@@ -175,11 +176,30 @@ struct Instrument {
 
 void run_multi(std::span<const Symbol> symbols,const MultiOptions& opts,const Keys* demo) {
     std::mutex journal_lock; // Startup/shutdown only. Journal uses nonblocking exclusive flock.
-    auto summary=run_workers(symbols,opts,[&](unsigned lane,auto ids,RiskLane& risk){
+    auto options=opts;
+    options.pin=opts.pin || !opts.cpus.empty();
+    cpu_set_t helpers{};
+    if (options.pin) {
+        auto original=profile::affinity();
+        options.cpus=profile::select_cpus(original,opts.workers,opts.cpus);
+        helpers=profile::helper_mask(original,options.cpus);
+    }
+    auto summary=run_workers(symbols,options,[&](unsigned lane,auto ids,RiskLane& risk){
+        if (options.pin) std::osyncstream(std::cout)<<"PIN worker="<<lane<<" cpu="<<::sched_getcpu()<<'\n';
         Context ctx;
         std::vector<std::unique_ptr<Instrument>> instruments;
         std::unique_ptr<asio::thread_pool> background;
-        if (demo) background=std::make_unique<asio::thread_pool>(1);
+        if (demo) {
+            background=std::make_unique<asio::thread_pool>(1);
+            // Threads inherit their creator's mask. A REST helper must not
+            // accidentally inherit a pinned executor's single CPU.
+            if (options.pin) {
+                std::packaged_task<void()> init([helpers]{profile::bind_mask(helpers);});
+                auto ready=init.get_future();
+                asio::post(*background,[job=std::move(init)]() mutable {job();});
+                ready.get();
+            }
+        }
         std::exception_ptr failure;
         try {
             for (auto i:ids)
@@ -198,7 +218,7 @@ void run_multi(std::span<const Symbol> symbols,const MultiOptions& opts,const Ke
         }
         if (failure) std::rethrow_exception(failure);
     });
-    std::cout<<"MULTI symbols="<<symbols.size()<<" workers="<<opts.workers<<" pinned="<<opts.pin
+    std::cout<<"MULTI symbols="<<symbols.size()<<" workers="<<opts.workers<<" pinned="<<options.pin
              <<" sources="<<opts.sources<<" latest_only="<<(opts.sources==2)<<" demo="<<(demo!=nullptr)<<" admitted="<<summary.reservations
              <<" closed="<<summary.closed<<" charged_usdt="<<format(summary.charged)<<'\n';
 }

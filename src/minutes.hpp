@@ -10,6 +10,7 @@
 namespace dt::profile {
 // One producer per executor. Only the consumer walks and clears closed bins.
 class Minutes {
+    friend struct MinutesProbe;
     using Time=Clock::time_point;
     struct Row {Histogram<> data; unsigned number{};};
     std::array<Row,4> rows_{};
@@ -17,10 +18,12 @@ class Minutes {
     alignas(64) std::atomic<unsigned> tail_{};
     Time next_=Time::max();
     unsigned current_{},number_{},lost_{};
+    bool missed_sample_{};
     Row* writing_=&rows_[0];
     std::jthread output_;
     void publish() noexcept {
         ++number_;
+        missed_sample_=false;
         if (writing_) {
             writing_->number=number_;
             tail_.store(++current_,std::memory_order_release);
@@ -61,10 +64,11 @@ public:
     void add(Time t,std::int64_t elapsed) noexcept {
         advance(t);
         if (writing_) writing_->data.add(elapsed);
+        else missed_sample_=true;
     }
     void finish(Time now) noexcept {
         advance(now);
-        if (writing_ && writing_->data.count()) publish();
+        if (missed_sample_ || (writing_ && writing_->data.count())) publish();
         next_=Time::max();
     }
 };

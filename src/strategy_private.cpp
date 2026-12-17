@@ -108,7 +108,8 @@ void OkxWsPort::reconcile() {
         return std::move(batch);
     });
 }
-void OkxWsPort::service() {
+bool OkxWsPort::service(Time refresh_clock) {
+    bool launched=false;
     if (failure_) std::rethrow_exception(failure_);
     if (refresh_.valid() && refresh_.wait_for(0s)==std::future_status::ready) {
         try {
@@ -118,7 +119,8 @@ void OkxWsPort::service() {
             refresh_at_=Clock::now()+2min;
         } catch (...) {limited_=throttled(std::current_exception());throw;}
     }
-    if (!refresh_.valid() && !closing_ && Clock::now()>=refresh_at_) {
+    if (!refresh_.valid() && !closing_ && refresh_clock>=refresh_at_) {
+        launched=true;
         refresh_=offload(*setup_.helper,[m=market_,keys=*setup_.keys]{
             return std::make_unique<Preparation>(m,keys);
         });
@@ -134,7 +136,7 @@ void OkxWsPort::service() {
             if (!opened_) {opened_=true; ++setup_.ready;}
         }
     }
-    if (!connected()) return;
+    if (!connected()) return launched;
     auto due=router_->next_deadline();
     gateway_.orders().for_each_active([&](const Order& order) {
         auto i=index(order.id);
@@ -142,6 +144,7 @@ void OkxWsPort::service() {
     });
     if (Clock::now()>=due)
         group_.fail(*channel_,std::make_exception_ptr(ApiError("order response timeout")));
+    return launched;
 }
 Block OkxWsPort::place(const Order& o,const Quote& q) noexcept {
     auto admitted=Clock::now();

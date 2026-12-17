@@ -25,7 +25,9 @@ struct Session {
     boost::asio::thread_pool helper{2};
     std::atomic<std::int64_t> start{};
     unsigned capacity;
+    bool refresh_probe{};
     explicit Session(Args& args):load(args),capacity(args.num("--capacity",160000,4000000,1)) {
+        refresh_probe=args.num("--refresh-probe",0,1);
         auto depth=args.get("--depth","five");
         if (depth!="five" && depth!="delta") throw std::invalid_argument("depth");
         params.levels=depth=="five" ? 5 : 400;
@@ -52,7 +54,8 @@ struct Worker {
     Log<Sample> quotes;
     unsigned ends{},frames{},gaps{},recoveries{};
     std::int64_t recovery_ns{};
-    Count work{},network{};
+    Count work{},network{},service{};
+    std::size_t launches{},launch_new{},launch_min{},launch_max{};
     Worker(Session& run,unsigned lane):minutes(lane,run.control),quotes(run.capacity) {}
 };
 
@@ -111,10 +114,22 @@ template<bool Private> struct Feed {
         }
         group.after_stop=[this](auto err){if (err) run.stop=true;};
     }
-    void service() {
+    bool probed{};
+    void service(bool stable=false) {
         if (group.failure) std::rethrow_exception(group.failure);
         if constexpr (Private) {
-            port.service();
+            // The short fixture advances only the refresh scheduler once.
+            // Order deadlines, preparation validity and I/O use the real clock.
+            bool advance=stable && run.refresh_probe && !probed;
+            auto before=worker.service.calls;
+            if (port.service(Timer::now()+(advance ? 2min : 0min)) && stable) {
+                probed=true;
+                auto n=worker.service.calls-before;
+                worker.launch_min=worker.launches ? std::min(n,worker.launch_min) : n;
+                worker.launch_max=std::max(n,worker.launch_max);
+                ++worker.launches;
+                worker.launch_new+=n;
+            }
             if (e.observing) {
                 if (!port.connected() && outage==Time{}) {
                     outage=Timer::now();
@@ -198,8 +213,10 @@ template<bool Private> void execute(Session& run,std::span<const Symbol> symbols
                 auto io=[&]{if constexpr (Private) pump(200us);else pump(10ms);};
                 if (stable) count(w.network,io); else io();
                 for (auto& f:feeds) {
-                    f->service();
-                    if (stable) count(w.work,[&]{f->tick();}); else f->tick();
+                    if (stable) {
+                        count(w.service,[&]{f->service(true);});
+                        count(w.work,[&]{f->tick();});
+                    } else {f->service();f->tick();}
                 }
             }
             for (auto& f:feeds) if (f->group.failure) std::rethrow_exception(f->group.failure);
@@ -249,6 +266,9 @@ template<bool Private> void execute(Session& run,std::span<const Symbol> symbols
         total->print(out,key);
         out<<"WORKER lane="<<lane<<" seconds="<<elapsed<<" cpu_s="<<used<<" frames="<<w.frames
             <<" lost="<<w.quotes.lost<<" allocations="<<w.work.calls+w.network.calls
+            <<" service_new="<<w.service.calls<<" service_bytes="<<w.service.bytes
+            <<" launches="<<w.launches<<" launch_new="<<w.launch_new
+            <<" launch_min="<<w.launch_min<<" launch_max="<<w.launch_max
             <<" io_new="<<w.network.calls<<" io_bytes="<<w.network.bytes<<" active="<<active
             <<" token_denials="<<denials<<" parents="<<parents<<" gaps="<<w.gaps<<" recoveries="<<w.recoveries
             <<" recovery_ns="<<w.recovery_ns<<'\n';

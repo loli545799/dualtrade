@@ -57,7 +57,8 @@ public:
     Block cancel(const Order&) noexcept;
     void settle(const Order&,const Report&) noexcept;
     void pump() noexcept;
-    void service();
+    // Report the launch separately from steady-state polling.
+    bool service(Time refresh_clock=Clock::now());
     bool prepared(Time now) const noexcept {return gateway_.preparation_current(now);}
     std::int64_t take_cancel_error(Id id) noexcept {
         return id && id<=used_ ? std::exchange(cancel_errors_[id-1],0) : 0;

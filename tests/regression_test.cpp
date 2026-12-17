@@ -7,6 +7,24 @@
 #include "strategy_market.hpp"
 #include <sstream>
 
+namespace dt::profile {
+struct MinutesProbe {
+    static unsigned lost(bool partial) {
+        Minutes m(0,affinity());
+        m.output_.request_stop();
+        m.output_.join(); // Deterministically hold all four published rows.
+        auto start=Clock::now();
+        m.start(start);
+        for (int i=0;i<4;++i) m.add(start+std::chrono::minutes(i),1);
+        auto last=start+std::chrono::minutes(4);
+        if (partial) m.add(last,2);
+        m.finish(last+std::chrono::seconds(1));
+        m.finish(last+std::chrono::seconds(1));
+        return m.lost_;
+    }
+};
+}
+
 namespace dt::strategy {
 struct RecordProbe {
     static void pause(Recorder& r) {r.writer_.request_stop(); r.writer_.join();}
@@ -39,6 +57,9 @@ struct Watch {
     explicit Watch(Parameters) {}
     std::array<ExecEvent,32> exec{};
     unsigned n{},pauses{},orders{},count{};
+    unsigned books{},quotes{},seen{};
+    void on_book(Context&,const DepthBook&,BookEvent) noexcept {++books;seen=count;}
+    void on_quote(Context&,const Quote&) noexcept {++quotes;seen=count;}
     std::array<FeedStatus,16> events{};
     std::array<Health,16> link{};
     void on_status(Context&,const FeedStatus& f) noexcept {
@@ -431,32 +452,41 @@ void epochs() {
     Scenario s(m,r,port);
     auto& e=s.e;
     auto& o=e.d.strategy;
-    o.count=0;
-    std::ostringstream output;
     e.observing=true;
-    for (auto channel:{Channel::bbo,Channel::books}) {
-        Twin<Quote> stream(2);
-        const auto prior=output.str();
-        const auto n=o.count;
-        for (auto id:{100,1,2,3,4}) {
-            s.q.sequence=id;
-            ++s.q.exchange_ms;
-            accept_snapshot(stream,channel,0,s.q,s.t,e,output,[&](const Quote& q,Time at) {
-                if (q.sequence==3) {
-                    CHECK(o.count==n+2 && output.str()==prior);
-                    CHECK(o.events[n].channel==channel && o.events[n].state==Health::resync);
-                    CHECK(o.events[n+1].channel==channel && o.events[n+1].state==Health::live);
-                    if (channel==Channel::bbo) e.quote(q,q.received,at,at);
-                    else e.callback(BookEvent::snapshot);
-                }
-                return true;
-            });
+    for (int scenario=0;scenario<4;++scenario) {
+        const bool bbo=scenario<2, bad=scenario==3;
+        const auto channel=bbo ? Channel::bbo : Channel::books;
+        profile::FrameWindow window{};
+        MarketFlow flow(e,window,2,true);
+        unsigned ts=100;
+        auto send=[&](int id) {
+            std::ostringstream msg;
+            msg<<R"({"arg":{"channel":")"<<(bbo?"bbo-tbt":"books5")
+               <<R"(","instId":"BTC-USDT"},"data":[{"bids":[["100","1","0","1"]],"asks":[[")"
+               <<(bad && id==3 ? "99":"101")<<R"(","1","0","1"]],"ts":")"
+               <<++ts<<R"(","seqId":)"<<id<<"}]}";
+            return bbo ? flow.quote(0,msg.str(),Clock::now()) : flow.book(0,msg.str(),Clock::now());
+        };
+        for (int id:{100,1,2}) CHECK(send(id)==WireStatus::ok);
+        if (scenario==1) {
+            e.d.quote.received-=3s;
+            e.tick(Clock::now());
+            CHECK(e.bbo_stale && o.count && o.events[o.count-1].state==Health::stale);
         }
-        CHECK(stream.epochs()==1 && output.str()!=prior);
+        auto before=o.books+o.quotes;
+        o.count=o.seen=0;
+        CHECK(send(3)==(bad ? WireStatus::gap : WireStatus::ok));
+        CHECK(o.events[0].channel==channel && o.events[0].state==Health::resync);
+        CHECK((bbo ? flow.bbo : flow.five).epochs()==1);
+        if (bad) {
+            CHECK(o.count==1 && o.books+o.quotes==before && !e.d.book.ready());
+        } else {
+            CHECK(o.count==2 && o.events[1].channel==channel && o.events[1].state==Health::live);
+            CHECK(o.books+o.quotes==before+1 && o.seen==2);
+            CHECK(send(4)==WireStatus::ok && o.count==2);
+        }
     }
-    CHECK(o.count==4 && e.metrics.epochs==2);
-    for (auto channel:{"bbo","books5"})
-        CHECK(output.str().find("EPOCH "+m.symbol+" channel="+channel+" ")!=std::string::npos);
+    CHECK(e.metrics.epochs==4);
 }
 
 void recording(bool overflow) {
@@ -603,6 +633,10 @@ int main(int argc,char** argv) try {
     else if (test=="fatal_stop") fatal();
     else if (test=="fill_value") fill_value();
     else if (test=="epochs") epochs();
+    else if (test=="minutes") {
+        CHECK(profile::MinutesProbe::lost(true)==1);
+        CHECK(profile::MinutesProbe::lost(false)==0);
+    }
     else if (test.starts_with("record_")) recording(test=="record_loss");
     else if (test=="reductions") reductions();
     else if (test=="quiet_depth" || test=="self_cross") paper_path(test=="self_cross");

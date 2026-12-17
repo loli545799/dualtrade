@@ -40,15 +40,18 @@ struct OkxProtocol {
     static AccountSnapshot snapshot(const Market&, const Reply&, const Reply*);
     static void pending(const Market&, OrderManager&, const Reply&, const OnOrder&);
 };
+// Verified 2026-12-17: wss://ws.okx.com/ws/v5/public uses 443 (also /ws/v5/business).
+// https://www.okx.com/docs-v5/en/#overview-production-trading-services
+// https://www.okx.com/docs-v5/log_en/#websocket-port-8443-discontinuation
 struct OkxSpot : OkxProtocol {
     static constexpr ExchangeTraits traits{Venue::okx_spot,"okx-spot","www.okx.com","wspap.okx.com",
         "DT_OKX_DEMO_",false,true,"application/json","x-simulated-trading","1",false,
-        {"www.okx.com","ws.okx.com","8443"}};
+        {"www.okx.com","ws.okx.com","443"}};
 };
 struct OkxSwap : OkxProtocol {
     static constexpr ExchangeTraits traits{Venue::okx_swap,"okx-swap","www.okx.com","wspap.okx.com",
         "DT_OKX_DEMO_",true,true,"application/json","x-simulated-trading","1",true,
-        {"www.okx.com","ws.okx.com","8443"}};
+        {"www.okx.com","ws.okx.com","443"}};
 };
 
 using Exchanges=ExchangeRegistry<BinanceSpot,BinanceUm,OkxSpot,OkxSwap>;

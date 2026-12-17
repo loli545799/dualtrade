@@ -28,10 +28,10 @@ template<Strategy S,class Port> struct MarketFlow {
         Quote q;
         auto result=try_quote(market,msg,q);
         if (result!=WireStatus::ok) return result;
-        accept_snapshot(bbo,Channel::bbo,i,q,t0,engine,std::cerr,[&](const Quote& value,Time read) {
+        accept_snapshot(bbo,Channel::bbo,i,q,t0,engine,std::cerr,[&](const Quote& value,Time read,bool epoch) {
             if (engine.observing) {
                 engine.metrics.contention.quote(window,read);
-                engine.quote(value,value.received,read,window.end);
+                engine.quote(value,value.received,read,window.end,epoch);
                 if (warmer) warmer->remember(msg);
             } else engine.d.quote=value;
             return true;
@@ -41,7 +41,7 @@ template<Strategy S,class Port> struct MarketFlow {
     WireStatus book(unsigned i,std::string_view msg,Time t0) {
         auto result=shallow ? scan::five(market,msg,packet,t0) : decode_book(market,msg,packet,t0);
         if (result!=WireStatus::ok) return result;
-        auto consume=[&](const BookPacket& p,Time read) {
+        auto consume=[&](const BookPacket& p,Time read,bool epoch=false) {
                 engine.tape.levels(p.view(market));
                 auto event=engine.d.book.try_levels(p.view(market));
                 if (event==BookEvent::gap || event==BookEvent::malformed) return false;
@@ -49,8 +49,8 @@ template<Strategy S,class Port> struct MarketFlow {
                 if constexpr (Port::paper) port.on_book(engine.d.book,event);
                 if (engine.observing) {
                     engine.now=Clock::now();
-                    if (event==BookEvent::snapshot && !shallow) {
-                        engine.defer(FeedStatus{Channel::books,Health::resync,engine.now});
+                    if (epoch || (event==BookEvent::snapshot && !shallow)) {
+                        if (!epoch) engine.defer(FeedStatus{Channel::books,Health::resync,engine.now});
                         engine.defer(FeedStatus{Channel::books,Health::live,engine.now});
                         engine.drain();
                     }
@@ -68,8 +68,8 @@ template<Strategy S,class Port> struct MarketFlow {
             stamp.exchange_ms=packet.ts;
             stamp.sequence=packet.next;
             stamp.received=t0;
-            merged=accept_snapshot(five,Channel::books,i,stamp,t0,engine,std::cerr,[&](const Quote&,Time read){
-                return consume(packet,read);
+            merged=accept_snapshot(five,Channel::books,i,stamp,t0,engine,std::cerr,[&](const Quote&,Time read,bool epoch){
+                return consume(packet,read,epoch);
             });
         } else merged=books.accept(i,packet.next,packet.snapshot ? std::nullopt :
             std::optional<std::uint64_t>(packet.prev),packet.snapshot,t0,packet,consume);

@@ -39,10 +39,10 @@ template<Strategy S,ExecutionPort P> struct Engine {
         if (paused!=recovering) defer(FeedStatus{Channel::orders,paused ? Health::gap : Health::live,now});
         recovering=paused;
     }
-    void refresh() noexcept {
+    void refresh(bool epoch=false) noexcept {
         if constexpr (requires {port.service();}) orders_health(!port.connected());
         bool stale=!d.quote.bid || now<d.quote.received || now-d.quote.received>safety::stale;
-        if (bbo_stale!=stale) {
+        if (bbo_stale!=stale || (epoch && !stale)) {
             bbo_stale=stale;
             defer(FeedStatus{Channel::bbo,stale ? Health::stale : Health::live,now});
         }
@@ -279,10 +279,10 @@ template<Strategy S,ExecutionPort P> struct Engine {
         schedule();
         drain();
     }
-    void quote(const Quote& q,Time t,Time read,Time prior) noexcept {
+    void quote(const Quote& q,Time t,Time read,Time prior,bool epoch=false) noexcept {
         now=t;
         d.quote=q;
-        refresh();
+        refresh(epoch);
         drain();
         decision={};
         callback(q);

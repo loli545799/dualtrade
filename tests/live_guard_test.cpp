@@ -47,7 +47,8 @@ int main() {
             CHECK(live.ws_port()==(v==Venue::binance_um?"443":"9443"));
             continue;
         }
-        CHECK(live.host()=="www.okx.com" && live.ws_host()=="ws.okx.com" && live.ws_port()=="8443");
+        CHECK(live.host()=="www.okx.com" && live.ws_host()=="ws.okx.com" && live.ws_port()=="443" &&
+              live.ws_path()=="/ws/v5/public");
         okstream::Context ctx;
         okstream::Group group(ctx,live);
         rejected([&]{group.add("/ws/v5/private","",{});});

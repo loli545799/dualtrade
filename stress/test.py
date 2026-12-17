@@ -40,13 +40,16 @@ def smoke(folder, build, tsan):
     fixture(tape)
     path=folder/"smoke"
     run(path, build, tape, tsan=tsan, negative=True, mode="chase", speed=10, rate=100,
-        pool=256, factor=100, seconds=2, offset_us=50, jitter_us=25, drop_every=13)
+        pool=256, factor=100, seconds=2, offset_us=50, jitter_us=25, drop_every=13, refresh_probe=1)
     result=summarize(path)
     print(result)
     assert result["n"]==160 and result["lost"]==result["unresolved"]==0
     assert 2<=result["seconds"]<4 and result["invariant"]["errors"]=="0"
     assert int(result["invariant"]["batches"])>0 and min(result["arrive"])>0
     assert len(result["minutes"])==2
+    for w in result["workers"]:
+        assert int(w["launches"])==4 and int(w["launch_min"])>0
+        assert w["service_new"]==w["launch_new"]
     assert result["risk"][0]["admitted"]==result["risk"][0]["closed"]
 
 
@@ -123,7 +126,7 @@ def guards(folder, build, tsan):
     prod=build.parent/"dualtrade"
     options=("port host key cert probe stop interval-us capital factor pool active merge priority "
              "mode rate burst period-ms capacity depth offset-us jitter-us drop-every private tape "
-             "speed disconnect cut partial reject duplicate overload delay-us").split()
+             "speed disconnect cut partial reject duplicate overload delay-us refresh-probe").split()
     for opt in options:
         reject(folder,prod,opt,tsan)
     for address in ("localhost", "127.1", "127.0.0.2", "0.0.0.0", "192.0.2.1", "::1"):

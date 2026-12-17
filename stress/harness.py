@@ -108,7 +108,7 @@ def run(folder, build, tape, *, tsan=False, negative=False, provenance=None, **c
                     result, output = launch(folder, "untrusted", base[:-1]+[wrong, "--probe", 1], 120, tsan)
                     if result!=1 or "certificate verify failed" not in output:
                         raise RuntimeError(output)
-            cmd = base+options("mode rate depth pool active interval_us capital burst period_ms merge priority capacity".split())
+            cmd = base+options("mode rate depth pool active interval_us capital burst period_ms merge priority capacity refresh_probe".split())
             cmd += ["--factor", config.get("client_factor", config.get("factor", 1))]
             code, output = launch(folder, "client", cmd, seconds+180, tsan)
             result, message = launch(folder, "stop", base+["--stop", 1], 120, tsan)

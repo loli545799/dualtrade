@@ -85,7 +85,6 @@ template<Strategy S> struct Dispatcher {
             // Notifications describe transitions. Context already holds the latest state.
             if constexpr (requires{strategy.on_status(c,e);}) measure(6,[&]{strategy.on_status(c,e);});
         } else if constexpr (std::same_as<T,Timer>) {
-            timer=Time::max();
             if constexpr (requires{strategy.on_timer(c);}) measure(7,[&]{strategy.on_timer(c);});
         } else if constexpr (std::same_as<T,Command>) {
             if constexpr (requires{strategy.on_command(c,e);}) measure(8,[&]{strategy.on_command(c,e);});

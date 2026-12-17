@@ -252,7 +252,11 @@ template<Strategy S,ExecutionPort P> struct Engine {
         now=t;
         refresh();
         collect();
-        if (now>=d.timer) defer(Timer{});
+        if (d.timer!=Time::max() && now>=d.timer) {
+            // A queued expiration is irrevocable. Callbacks arm the next one.
+            d.timer=Time::max();
+            defer(Timer{});
+        }
         drain();
         schedule();
         drain();

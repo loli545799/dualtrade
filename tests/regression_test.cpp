@@ -159,12 +159,47 @@ void matching(std::string_view test) {
         CHECK(!p.child && strategy.exec[0].code==std::int64_t(Block::recovering));
     } else CHECK(book.top().received==s.t && p.child);
 }
+struct Alarm {
+    static constexpr std::string_view name="alarm";
+    bool cancel{},rearm{};
+    unsigned fired{};
+    explicit Alarm(Parameters) {}
+    void on_exec(Context& c,const ExecEvent&) noexcept {
+        c.set_timer(cancel ? Time::max() : c.now()+500ms);
+    }
+    void on_timer(Context& c) noexcept {
+        ++fired;
+        if (rearm && fired==1) c.set_timer(c.now()+500ms);
+    }
+};
+void timer(std::string_view test) {
+    Market m(Venue::okx_spot);
+    auto r=fixtures::filters(m.venue);
+    r.inst_id_code=7;
+    ShadowPort port(m,r);
+    std::atomic<bool> stop{};
+    auto stats=std::make_unique<Metrics>();
+    Engine<Alarm,ShadowPort> e(m,r,{},port,*stats,stop);
+    auto& a=e.d.strategy;
+    auto t=Clock::now();
+    a.cancel=test=="timer_cancel";
+    a.rearm=test=="timer_callback";
+    e.d.timer=t;
+    if (!a.rearm) e.defer(ExecEvent{});
+    e.tick(t);
+    CHECK(a.fired==1);
+    e.tick(t+499ms);
+    CHECK(a.fired==1);
+    e.tick(t+500ms);
+    CHECK(a.fired==(a.cancel ? 1u : 2u) && e.d.timer==Time::max());
+}
 } // namespace
 
 int main(int argc,char** argv) try {
     CHECK(argc==2);
     std::string_view test=argv[1];
     if (test=="admission" || test=="expiry" || test=="exchange_time") staging(test);
+    else if (test.starts_with("timer_")) timer(test);
     else matching(test);
     std::cout<<"PASS "<<test<<'\n';
 } catch (const std::exception& e) {

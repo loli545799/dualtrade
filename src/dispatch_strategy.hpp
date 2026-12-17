@@ -82,7 +82,7 @@ template<Strategy S> struct Dispatcher {
         } else if constexpr (std::same_as<T,FeedStatus>) {
             if constexpr (requires{strategy.on_status(c,e);}) measure(5,[&]{strategy.on_status(c,e);});
         } else if constexpr (std::same_as<T,TradingStatus>) {
-            status=e;
+            // Notifications describe transitions. Context already holds the latest state.
             if constexpr (requires{strategy.on_status(c,e);}) measure(6,[&]{strategy.on_status(c,e);});
         } else if constexpr (std::same_as<T,Timer>) {
             timer=Time::max();

@@ -81,6 +81,25 @@ int main() {
         ws.pump();
         CHECK(!ws.waiting() && writes.empty() && g.orders().at(o.id).report.state==State::rejected);
     }
+    {
+        ws_fixture::Mock api;
+        Gateway owner({api.m,api},fixtures::keys);
+        owner.prepare();
+        ws_fixture::seed(owner,1);
+        Gateway helper({api.m,api},fixtures::keys);
+        CHECK(!owner.refresh_from(helper));
+        helper.prepare();
+        CHECK(owner.refresh_from(helper) && owner.orders().active_size()==1);
+        CHECK(!owner.refresh_from(helper));
+        auto other=fixtures::keys;
+        other.key+="x";
+        Gateway stranger({api.m,api},other);
+        stranger.prepare();
+        CHECK(!owner.refresh_from(stranger));
+        ++api.instrument;
+        helper.prepare();
+        CHECK(!owner.refresh_from(helper));
+    }
     Tokens bucket;
     auto now=Clock::now();
     CHECK(bucket.take(20,now) && bucket.take(20,now) && bucket.take(20,now));

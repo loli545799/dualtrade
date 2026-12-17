@@ -2,6 +2,7 @@
 #include "strategy_engine.hpp"
 #include "strategy_run.hpp"
 #include <fstream>
+#include <unistd.h>
 #include <iostream>
 using namespace dt;
 using namespace dt::strategy;
@@ -10,7 +11,10 @@ using namespace std::chrono_literals;
 struct Sink {
     static constexpr bool paper=false,shadow=false;
     ManagedOrder entry{};
-    bool live=true;
+    bool live=true,fresh=true;
+    std::int64_t cancel_code{};
+    bool prepared(Time) const {return fresh;}
+    std::int64_t take_cancel_error(Id) {return std::exchange(cancel_code,0);}
     unsigned gen=1,sends{},cancels{};
     bool connected() const {return live;}
     unsigned generation() const {return gen;}
@@ -61,6 +65,17 @@ int main(int argc,char** argv) {
     e.tick(t);
     e.tick(t);
     CHECK(port.cancels==1 && p->working==2*unit/100 && p->filled==unit/100);
+    port.fresh=false;
+    port.cancel_code=51401;
+    e.refresh();
+    e.collect();
+    CHECK(e.tail==2 && std::get<ExecEvent>(e.pending[1]).kind==ExecKind::cancel_reject);
+    CHECK(std::get<ExecEvent>(e.pending[1]).code==51401);
+    e.tick(t);
+    CHECK(p->phase==Phase::paused && port.sends==1);
+    port.fresh=true;
+    e.tick(t);
+    CHECK(e.d.status.ready() && p->phase==Phase::working);
     command();
     CHECK(e.d.strategy.p.quantity==1000000);
     command();
@@ -80,6 +95,33 @@ int main(int argc,char** argv) {
     CHECK(port.cancels==3 && e.parents.find(8)->phase==Phase::canceling);
     for (auto invalid:{"stop now","BTC set x=z","BTC submit 1 twap buy 0 1 3 2 0","unknown"})
         CHECK(!parse_command(invalid));
+    // Exercise the real line reader and executor handoff without a socket.
+    {
+        int pipefd[2];
+        int old=::dup(STDIN_FILENO);
+        CHECK(old>=0 && !::pipe(pipefd) && ::dup2(pipefd[0],STDIN_FILENO)>=0);
+        ::close(pipefd[0]);
+        constexpr std::string_view text="BTC cancel 8\nstop\n";
+        CHECK(::write(pipefd[1],text.data(),text.size())==ssize_t(text.size()));
+        ::close(pipefd[1]);
+        boost::asio::io_context loop;
+        auto guard=boost::asio::make_work_guard(loop);
+        auto owner=std::this_thread::get_id();
+        std::atomic<bool> kill{};
+        unsigned received{};
+        {
+            Control input(true,1,kill);
+            input.attach(m,loop,[&](Command c){
+                CHECK(std::this_thread::get_id()==owner);
+                CHECK(!received ? c.kind==CommandKind::cancel && c.id==8 : c.kind==CommandKind::stop);
+                ++received;
+            });
+            CHECK(loop.run_one_for(3s)==1 && loop.run_one_for(3s)==1 && kill && received==2);
+            input.detach(loop);
+        }
+        CHECK(::dup2(old,STDIN_FILENO)>=0);
+        ::close(old);
+    }
     Options o;
     o.strategy="sample";
     Keys fake;

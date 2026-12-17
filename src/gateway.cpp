@@ -72,6 +72,17 @@ const Rules& Gateway::prepare() {
     return rules_;
 }
 
+bool Gateway::refresh_from(const Gateway& src) noexcept {
+    if (!ready_ || !src.preparation_current(Clock::now()) || src.prepared_<=prepared_ ||
+        !api_.market.same_instrument(src.api_.market) || rules_!=src.rules_ ||
+        keys_.key!=src.keys_.key || keys_.secret!=src.keys_.secret ||
+        keys_.passphrase!=src.keys_.passphrase) return false;
+    offset_=src.offset_;
+    synced_=src.synced_;
+    prepared_=src.prepared_;
+    return true;
+}
+
 Report Gateway::query(const Order& order) {
     auto state = parse_report(api_.market, Action::query, order, call(Action::query, order));
     if (state.state==State::unknown || state.state==State::accepted)

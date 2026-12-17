@@ -44,6 +44,9 @@ public:
     void authenticate();
     AccountSnapshot account_snapshot();
     const Rules& prepare();
+    // Import only the read-only checks from a separately authenticated
+    // connection. Never replace this owner's OMS, recovery or rate state.
+    bool refresh_from(const Gateway&) noexcept;
     bool preparation_current(Clock::time_point now) const noexcept {
         constexpr auto life=std::chrono::minutes(3);
         return ready_ && now>=synced_ && now>=prepared_ && now<=synced_+life && now<=prepared_+life;

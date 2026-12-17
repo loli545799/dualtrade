@@ -20,37 +20,46 @@ template<class F> auto offload(asio::thread_pool& pool,F fn) {
     return future;
 }
 }
+struct OkxWsPort::Preparation {
+    Https reads;
+    Gateway gateway;
+    Preparation(const Market& m,const Keys& keys):reads(m),gateway({m,reads},keys) {
+        gateway.prepare();
+    }
+};
+okstream::Flow OkxWsPort::receive(std::string_view frame) {
+    bool ready=router_->ready();
+    try {
+        if (router_->try_receive(frame,{})==WireStatus::malformed) return okstream::Flow::malformed;
+    } catch (...) {
+        for (unsigned i=0;i<router_->failed;++i) {
+            auto& f=router_->failures[i];
+            auto n=index(f.id);
+            if (n<used_) (f.action==Action::cancel ? cancel_errors_ : errors_)[n]=f.code;
+        }
+        auto error=std::current_exception();
+        if (throttled(error)) {limited_=true; throw;}
+        // On an ambiguous ACK discard the writer and reconcile before
+        // considering any more work, even when the server is reachable.
+        group_.fail(*channel_,error);
+        return okstream::Flow::more;
+    }
+    if (!ready && router_->ready()) reconcile();
+    return okstream::Flow::more;
+}
+
 OkxWsPort::OkxWsPort(const Market& m,Rules r,PrivateSetup setup,okstream::Group& group,unsigned pool)
     :market_(m),setup_(setup),rules_(r),http_(m),gateway_({m,http_},checked(m,setup)),
      gate_(gateway_),journal_(m),group_(group) {
     auto current=gateway_.prepare();
-    if (current.inst_id_code<=0 || current.inst_id_code!=r.inst_id_code || current.tick!=r.tick ||
-        current.step!=r.step || current.contract!=r.contract) throw ApiError("instrument changed");
+    if (current.inst_id_code<=0 || current!=r) throw ApiError("instrument changed");
     gateway_.sync_orders({});
     if (gateway_.orders().active_size()) throw ApiError("working orders before strategy");
     initial=PositionBook::snapshot(m,gateway_.account_snapshot());
     gateway_.orders().reserve(pool,safety::working);
     gate_.disconnect();
-    auto& ch=group.add("/ws/v5/private",okstream::subscribe(m,"orders"),[this](auto frame,auto) {
-        bool ready=router_->ready();
-        try {
-            if (router_->try_receive(frame,{})==WireStatus::malformed) return okstream::Flow::malformed;
-        } catch (...) {
-            for (unsigned i=0;i<router_->failed;++i) {
-                auto& f=router_->failures[i];
-                auto n=index(f.id);
-                if (n<used_) errors_[n]=f.code;
-            }
-            auto error=std::current_exception();
-            if (throttled(error)) {limited_=true; throw;}
-            // On an ambiguous ACK discard the writer and reconcile before
-            // considering any more work, even when the server is reachable.
-            group_.fail(*channel_,error);
-            return okstream::Flow::more;
-        }
-        if (!ready && router_->ready()) reconcile();
-        return okstream::Flow::more;
-    },setup.keys);
+    refresh_at_=Clock::now()+2min;
+    auto& ch=group.add("/ws/v5/private",okstream::subscribe(m,"orders"),{},setup.keys);
     channel_=&ch;
     ch.offset_ms=gateway_.clock_offset();
     ch.retries=1;
@@ -96,6 +105,19 @@ void OkxWsPort::reconcile() {
 }
 void OkxWsPort::service() {
     if (failure_) std::rethrow_exception(failure_);
+    if (refresh_.valid() && refresh_.wait_for(0s)==std::future_status::ready) {
+        try {
+            auto source=refresh_.get();
+            if (!gateway_.refresh_from(source->gateway)) throw ApiError("preparation changed or stale");
+            channel_->offset_ms=gateway_.clock_offset();
+            refresh_at_=Clock::now()+2min;
+        } catch (...) {limited_=throttled(std::current_exception());throw;}
+    }
+    if (!refresh_.valid() && !closing_ && Clock::now()>=refresh_at_) {
+        refresh_=offload(*setup_.helper,[m=market_,keys=*setup_.keys]{
+            return std::make_unique<Preparation>(m,keys);
+        });
+    }
     if (sync_.valid() && sync_.wait_for(0s)==std::future_status::ready) {
         Reconcile batch;
         try {batch=sync_.get();}
@@ -180,6 +202,7 @@ void OkxWsPort::record() {
 }
 void OkxWsPort::cleanup() {
     if (recorded_) return;
+    if (refresh_.valid()) try {refresh_.get();} catch (...) {limited_|=throttled(std::current_exception());}
     if (sync_.valid()) try {sync_.get();} catch (...) {limited_|=throttled(std::current_exception());}
     gate_.disconnect();
     channel_->scheduled=nullptr;

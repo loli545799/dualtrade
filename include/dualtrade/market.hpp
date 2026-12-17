@@ -88,6 +88,7 @@ struct Rules {
     Fixed tick{}, step{}, min_qty{}, max_qty{}, min_px{}, max_px{};
     Fixed min_notional{}, max_notional{}, contract = unit;
     std::int64_t inst_id_code{};
+    bool operator==(const Rules&) const = default;
 };
 std::int64_t server_time(Venue, std::string_view);
 std::int64_t server_time(const Market&, std::string_view);

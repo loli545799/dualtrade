@@ -79,6 +79,7 @@ template<Strategy S,class Port> struct Feed {
          tape{TradeTape(m),TradeTape(m)} {
         if (o.warm_us) warmer.emplace(m,r);
         if constexpr (demo) {
+            port.attach(engine);
             engine.d.position=port.initial;
             engine.recovering=true;
         }

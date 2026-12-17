@@ -32,9 +32,13 @@ class OkxWsPort {
     Tokens places_,cancels_;
     std::unique_ptr<WsOrders> router_;
     std::future<Reconcile> sync_;
+    struct Preparation;
+    std::future<std::unique_ptr<Preparation>> refresh_;
+    Time refresh_at_{};
+    okstream::Flow receive(std::string_view);
     std::exception_ptr failure_;
     std::array<Time,safety::pool> deadlines_{};
-    std::array<std::int64_t,safety::pool> errors_{};
+    std::array<std::int64_t,safety::pool> errors_{},cancel_errors_{};
     unsigned index(std::string_view) const noexcept;
     void reconcile();
     void record();
@@ -52,6 +56,22 @@ public:
     void settle(const Order&,const Report&) noexcept;
     void pump() noexcept;
     void service();
+    bool prepared(Time now) const noexcept {return gateway_.preparation_current(now);}
+    std::int64_t take_cancel_error(Id id) noexcept {
+        return id && id<=used_ ? std::exchange(cancel_errors_[id-1],0) : 0;
+    }
+    void attach(auto& engine) {
+        channel_->frame=[this,&engine](std::string_view frame,Time) {
+            auto flow=receive(frame);
+            // Observe ACKs before the next read can replace them with fills.
+            if (engine.observing && flow==okstream::Flow::more) {
+                engine.now=Clock::now();
+                engine.refresh();
+                engine.drain();
+            }
+            return flow;
+        };
+    }
     void closing() noexcept {closing_=true; if (router_) router_->stop_placements();}
     bool pending() const noexcept;
     std::int64_t error(std::string_view id) const noexcept;

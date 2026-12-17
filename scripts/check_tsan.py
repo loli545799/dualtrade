@@ -4,6 +4,7 @@ import os
 import subprocess
 import shutil
 import sys
+import tempfile
 
 tree = Path(sys.argv[1] if len(sys.argv) > 1 else 'build-tsan')
 env = {'PATH': os.defpath, 'TSAN_OPTIONS': 'halt_on_error=1'}
@@ -11,6 +12,13 @@ gdb = shutil.which('gdb', path=os.defpath)
 targets = [[name] for name in ('quota_test', 'record_test', 'runner_test', 'close_test', 'twin_test', 'tick_bench', 'hot_paths',
                                 'ws_tests', 'concurrency_tests', 'warm_test', 'live_guard_test')]
 targets.append(['control_test','tests/data/strategy.commands'])
+cert_dir = tempfile.TemporaryDirectory()
+key = str(Path(cert_dir.name) / 'key.pem')
+cert = str(Path(cert_dir.name) / 'cert.pem')
+subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
+                '-keyout', key, '-out', cert], check=True, env=env, stderr=subprocess.DEVNULL)
+targets.append(['queue_bench', cert, key, '5', 'batch'])
 targets.append(['decoder_test', 'tests/data/bbo.jsonl', 'tests/data/books.jsonl'])
 targets.append(['replay', '3', '12001', '400000', '8', '--hot', '--balance',
                 '--burst', '48', '--batch', '--stall-us', '500'])

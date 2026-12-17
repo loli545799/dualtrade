@@ -31,7 +31,9 @@ template<Strategy S,ExecutionPort P> struct Engine {
             if (paused!=recovering) defer(FeedStatus{Channel::orders,paused ? Health::gap : Health::live,now});
             recovering=paused;
         }
-        auto why=stopping ? Block::stopping : recovering ? Block::recovering :
+        bool expired=false;
+        if constexpr (requires {port.prepared(now);}) expired=!port.prepared(now);
+        auto why=stopping ? Block::stopping : (recovering || expired) ? Block::recovering :
             kill.load(std::memory_order_relaxed) ? Block::risk :
             !d.quote.bid || now-d.quote.received>safety::stale ? Block::stale : Block::none;
         if (d.status.reason!=why) {
@@ -148,6 +150,13 @@ template<Strategy S,ExecutionPort P> struct Engine {
     }
     void collect() noexcept {
         if constexpr (!P::shadow) for (unsigned i=d.active;i>0;--i) {
+            if constexpr (requires {port.take_cancel_error(Id{});}) {
+                const auto& w=d.working[i-1];
+                const auto& r=slots[i-1].report;
+                if (auto code=port.take_cancel_error(w.id))
+                    defer(ExecEvent{ExecKind::cancel_reject,w.id,w.parent,r.state,r.filled,0,0,
+                                    r.average,r.fee,code,0,false,false});
+            }
             auto* entry=port.find(slots[i-1].order.id);
             if (entry) report(i-1,entry->report);
         }

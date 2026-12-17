@@ -8,7 +8,8 @@ import tempfile
 import time
 
 ENV = {"PATH": "/usr/bin:/bin", "TSAN_OPTIONS": "halt_on_error=1",
-       "UBSAN_OPTIONS": "halt_on_error=1", "ASAN_OPTIONS": "detect_leaks=1"}
+       "UBSAN_OPTIONS": "halt_on_error=1", "ASAN_OPTIONS": "detect_leaks=1",
+       "TMPDIR": tempfile.gettempdir()}
 DEBUG = ["gdb", "--nx", "--nh", "--batch", "--return-child-result",
          "-ex", "set disable-randomization off", "-ex", "set startup-with-shell off",
          "-ex", "set auto-load off", "-ex", "set print thread-events off", "-ex", "run",
@@ -73,8 +74,20 @@ def launch(folder, name, command, timeout, tsan=False, server=False):
     raise RuntimeError("TSan startup retries exhausted")
 
 
-def run(folder, build, tape, *, tsan=False, negative=False, **config):
+def cpu_counts():
+    with open("/proc/stat") as f:
+        counts={parts[0]:list(map(int, parts[1:])) for line in f
+                if (parts:=line.split()) and parts[0] in {"cpu0", "cpu1", "cpu2", "cpu3"}}
+    if len(counts)!=4:
+        raise RuntimeError("missing CPU counters")
+    return counts
+
+
+def run(folder, build, tape, *, tsan=False, negative=False, provenance=None, **config):
     folder.mkdir()
+    if provenance:
+        config.update(provenance)
+    config["cpu_start"]=cpu_counts()
     started = time.time()
     client = build/"dualtrade_stress"
     mode = config.get("mode", "read")
@@ -105,10 +118,19 @@ def run(folder, build, tape, *, tsan=False, negative=False, **config):
             if server.poll() is None:
                 server.kill()
                 server.wait()
-    config.update(exit=code, started=started, ended=time.time(), tape=tape.name)
+    config.update(exit=code, started=started, ended=time.time(), tape=tape.name, cpu_end=cpu_counts())
+    for edge in ("start", "end"):
+        snapshot=folder/("window-"+edge)
+        if snapshot.exists():
+            config["window_"+edge]={k:list(map(int, v)) for k,*v in
+                    (line.split() for line in snapshot.read_text().splitlines())}
     (folder/"config.json").write_text(json.dumps(config, indent=2))
     message = (folder/"server.log").read_text()
     aborted=any(key in config for key in ("cut", "disconnect", "overload"))
+    if config.get("rate_check"):
+        aborted="50011=0 " not in message or "50061=0 " not in message
+        if aborted and not re.search(r"code=500(11|61)\b", output):
+            raise RuntimeError("missing throttle response")
     if ("PASS invariants" not in message or "active=0" not in message
             or (aborted and (code!=1 or "FAIL " not in output))
             or (not aborted and (code or "UNRESOLVED" in output or "RISK " not in output))):

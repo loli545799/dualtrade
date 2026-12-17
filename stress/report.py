@@ -25,6 +25,12 @@ def row(*cols):
 def report(groups):
     for name, runs in sorted(groups.items()):
         print(name, "rounds", len(runs), "wall", round(sum(r["elapsed"] for r in runs), 3))
+        for r in runs:
+            if "window" in r:
+                print("CPU 0/1/2/3 %", r["window"], "whole run", r["machine"])
+            if r["config"].get("rate_check"):
+                print("T2", r["seconds"], "50011",r["invariant"]["50011"], "50061",r["invariant"]["50061"],
+                      "arrivals", r["arrive"], "waits", r["waits"], "token ns", r["token"])
         if any(r["config"]["exit"] for r in runs):
             for r in runs:
                 print(r["errors"], r["invariant"], "unresolved", r["unresolved"])

@@ -145,6 +145,40 @@ def journal(session):
     return len(reserved)
 
 
+def utilization(before, after):
+    result=[]
+    for i in range(4):
+        key=f"cpu{i}"
+        # Linux guest and guest_nice are included in user and nice.
+        delta=[b-a for a,b in zip(before[key][:8], after[key][:8])]
+        total=sum(delta)
+        if len(delta)!=8 or total<=0:
+            raise ValueError("invalid CPU window")
+        result.append(round(100*(total-delta[3]-delta[4])/total, 3))
+    return result
+
+
+def validate(folder, result, server, client):
+    config=result["config"]
+    if not config["exit"]:
+        risk,=result["risk"]
+        if risk["admitted"]!=risk["closed"] or result["unresolved"]:
+            raise RuntimeError("unresolved risk or journal")
+        if len(result["workers"])!=2 or result["lost"]:
+            raise RuntimeError("incomplete delivery")
+        if not folder.name.startswith("R4-") and result["allocations"]:
+            raise RuntimeError("allocation detected")
+    if "partial" in config and not any(int(w["recoveries"]) for w in result["workers"]):
+        raise RuntimeError("no batch recovery observed")
+    if "duplicate" in config and "faults=0 " in server:
+        raise RuntimeError("no duplicate push observed")
+    if "cut" in config and ("CUT " not in server or "UNRESOLVED" not in client or "51603" not in client
+                             or result["unresolved"]!=client.count("UNRESOLVED")):
+        raise RuntimeError("missing unresolved cut")
+    if folder.name.startswith("overload.") and ("50011=0 " in server or "50011" not in client):
+        raise RuntimeError("expected throttling")
+
+
 def summarize(folder):
     config=json.loads((folder/"config.json").read_text())
     session,=folder.glob("session-*")
@@ -157,8 +191,17 @@ def summarize(folder):
                 minutes=fields(client,"MINUTE "),risk=fields(client,"RISK "),
                 allocations=sum(int(w["allocations"]) for w in workers),
                 elapsed=config["ended"]-config["started"])
+    if "commit" in config:
+        result["machine"]=utilization(config["cpu_start"],config["cpu_end"])
+        result["window"]=utilization(config["window_start"],config["window_end"])
     if config["exit"]:
+        if config.get("rate_check"):
+            edge,=(fields(server,"PEER_CLOSED ") or fields(server,"REPLAY "))
+            start,end=int(edge["start"]),int(edge["end"])
+            result["seconds"]=(end-start)*1e-9
+            result.update(writes(folder,session,start,end))
         result["errors"]=[s for s in client.splitlines() if s.startswith(("FAIL", "ABORT"))]
+        validate(folder,result,server,client)
         return result
     replay,=fields(server,"REPLAY ")
     start,end=int(replay["start"]),int(replay["end"])
@@ -184,6 +227,7 @@ def summarize(folder):
          (line.split() for line in (folder/"client.rss").read_text().splitlines())]
     result["rss_kib"]=[max((k for t,k in rss if a<=t<a+60000000000 and t<end), default=0)
                        for a in range(start,end-1000000000,60000000000)]
+    validate(folder,result,server,client)
     return result
 
 
@@ -191,6 +235,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("pattern", nargs="?", default="*")
+    parser.add_argument("--legacy-five",type=Path,help="add archived 5x summaries to knee calculation")
     args=parser.parse_args()
     series={"delta":{}, "five":{}}
     for folder in sorted(args.root.glob(args.pattern)):
@@ -204,6 +249,10 @@ def main():
         print(folder.name, {k:result[k] for k in
               ("rate", "total", "quarters", "pct", "arrive", "write", "cancel", "unresolved", "lost")
               if k in result})
+    if args.legacy_five:
+        for depth in series:
+            series[depth]["5"]=[json.loads((args.legacy_five/f"R1-{depth}-5.{r}"/"summary.json").read_text())
+                                for r in (1,2,3)]
     for depth, groups in series.items():
         if "1" in groups:
             print(depth, "knee", knee(groups))

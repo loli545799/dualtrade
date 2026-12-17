@@ -1,18 +1,46 @@
 """Run stages sequentially, pinning the control plane to CPU 0."""
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
+import subprocess
 import os
 from pathlib import Path
 import time
 
 from harness import run
-from stats import fields, journal
+
+REPO=Path(__file__).resolve().parents[1]
+
+
+def digest(path):
+    with path.open("rb") as f:
+        h=hashlib.sha256()
+        for chunk in iter(lambda: f.read(1024*1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def identify(build):
+    def git(*cmd):
+        return subprocess.check_output(["git", *cmd], cwd=REPO, text=True).strip()
+    return dict(commit=git("rev-parse", "HEAD"), clean=not git("status","--porcelain"),
+                sha256={name:digest(build/name) for name in ("mock_exchange", "dualtrade_stress")})
+
+
+def campaign(root, build, tape, label):
+    expected=identify(build)
+    if not expected["clean"]:
+        raise RuntimeError("commit all changes before measuring")
+    manifest=root/(label+".manifest.json")
+    with manifest.open("x") as f:
+        json.dump(dict(**expected, tape_sha256=digest(tape)), f, indent=2)
+    return expected
 
 
 def groups(stage, mid, speed):
-    if stage=="R1" or stage=="mid":
-        for m in ([mid] if stage=="mid" else [1, 5, 20, "max"]):
+    if stage in ("R1","mid","T1"):
+        for m in ([mid] if stage=="mid" else [1,20,40,"max"] if stage=="T1" else [1,5,20,"max"]):
             for depth in ("five", "delta"):
                 yield f"R1-{depth}-{m}", dict(depth=depth, speed=m,
                       seconds=30 if m=="max" else min(30, 600//m))
@@ -20,6 +48,10 @@ def groups(stage, mid, speed):
         for m in [1, 10]:
             yield f"R2-{m}", dict(depth="delta", speed=m, seconds=60//m)
     writes = dict(depth="five", speed=10, mode="chase", factor=100, seconds=20, rate=500)
+    if stage=="T2":
+        # Observe arrivals against the unmodified server window. A throttle
+        # must still stop the client. Continue with a fresh pair next round.
+        yield "T2-real", dict(writes, factor=1, rate=0, overload=1, rate_check=True)
     if stage=="R3":
         yield "R3-real", dict(writes, factor=1, rate=0)
         for merge, rates in [(1, [100, 500, 0]), (0, [500, 0])]:
@@ -43,50 +75,40 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("build", type=Path)
     parser.add_argument("root", type=Path)
-    parser.add_argument("stage", choices=["R1", "mid", "R2", "R3", "overload", "R4", "R5"])
+    parser.add_argument("stage", choices=["R1", "mid", "R2", "R3", "overload", "R4", "R5", "T1", "T2", "final"])
     parser.add_argument("--rounds", type=int, default=3, choices=[1, 2, 3])
     parser.add_argument("--mid", type=int, choices=[3, 10, 40])
     parser.add_argument("--speed", type=float)
+    parser.add_argument("--tape", type=Path)
     args=parser.parse_args()
     if args.stage=="mid" and not args.mid or args.stage=="R5" and not args.speed:
         parser.error("specify --mid or --speed for this stage")
     os.sched_setaffinity(0, {0})
     root=args.root.resolve()
-    tape=root/("market.peak" if args.stage=="R2" else "market.full")
-    rounds=args.rounds if args.stage in ("R1", "mid", "R2", "R3") else 1
-    for r in range(1, rounds+1):
-        batch=list(groups(args.stage, args.mid, args.speed))
-        if r%2==0:
-            batch.reverse()
-        for name, config in batch:
-            folder=root/f"{name}.{r}"
-            if (folder/"complete").exists():
-                continue
-            print(datetime.now(timezone.utc), folder.name, config, flush=True)
-            t=time.monotonic()
-            out, msg=run(folder, args.build.resolve(), tape, **config)
-            print(msg.strip(), flush=True)
-            session,=folder.glob("session-*")
-            if args.stage!="overload" and "cut" not in config:
-                risk,=fields(out,"RISK ")
-                if risk["admitted"]!=risk["closed"] or journal(session):
-                    raise RuntimeError("unresolved risk or journal")
-                workers=fields(out,"WORKER ")
-                sent,=fields(msg,"SENDS ")
-                if len(workers)!=2 or sum(int(w["frames"]) for w in workers)!=int(sent["count"]):
-                    raise RuntimeError("incomplete delivery")
-                if args.stage!="R4" and any(int(w["allocations"]) for w in workers):
-                    raise RuntimeError("allocation detected")
-            if "partial" in config and not any(int(w["recoveries"]) for w in workers):
-                raise RuntimeError("no batch recovery observed")
-            if "duplicate" in config and "faults=0 " in msg:
-                raise RuntimeError("no duplicate push observed")
-            if "cut" in config and ("CUT " not in msg or "UNRESOLVED" not in out or "51603" not in out
-                                    or journal(session)!=out.count("UNRESOLVED")):
-                raise RuntimeError("missing unresolved cut")
-            if args.stage=="overload" and ("50011=0 " in msg or "50011" not in out):
-                raise RuntimeError("expected throttling")
-            (folder/"complete").write_text(json.dumps({"elapsed": time.monotonic()-t}))
+    root.mkdir(parents=True, exist_ok=True)
+    tape=args.tape.resolve() if args.tape else root/("market.peak" if args.stage=="R2" else "market.full")
+    build=args.build.resolve()
+    # No concurrent reductions or per-window statistical work.
+    expected=campaign(root, build, tape, args.stage)
+    stages=("T1","T2") if args.stage=="final" else (args.stage,)
+    for stage in stages:
+        rounds=args.rounds if stage in ("R1","mid","R2","R3","T1","T2") else 1
+        for r in range(1, rounds+1):
+            batch=list(groups(stage, args.mid, args.speed))
+            if r%2==0:
+                batch.reverse()
+            for name, config in batch:
+                folder=root/f"{name}.{r}"
+                current=identify(build)
+                if current!=expected:
+                    raise RuntimeError("revision, working tree or binaries changed")
+                print(datetime.now(timezone.utc), folder.name, config, flush=True)
+                t=time.monotonic()
+                _, msg=run(folder, build, tape, provenance=current, **config)
+                print(msg.strip(), flush=True)
+                (folder/"complete").write_text(json.dumps({"elapsed":time.monotonic()-t}))
+    if identify(build)!=expected:
+        raise RuntimeError("campaign inputs changed")
     print(datetime.now(timezone.utc), "done")
 
 

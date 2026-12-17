@@ -8,7 +8,7 @@ import tempfile
 
 from harness import launch, run
 from prepare import event, SECOND
-from stats import aligned, growing, knee, quantiles, queue_stats, summarize
+from stats import aligned, growing, knee, quantiles, queue_stats, summarize, utilization
 
 HERE = Path(__file__).resolve().parent
 
@@ -68,6 +68,9 @@ def guards(folder, build, tsan):
 
 
 def stats():
+    before={f"cpu{i}":[0]*10 for i in range(4)}
+    after={k:[20,0,5,70,5,0,0,0,12,0] for k in before}
+    assert utilization(before,after)==[25]*4
     sends=[(100,110,1,0,0,0,12), (105,115,1,0,0,1,12), (180,182,1,1,0,0,12)]
     quotes=[(181,190,1,1,0,0,12), (118,123,1,0,0,1,12)]
     events=list(aligned(sends, quotes))

@@ -124,6 +124,17 @@ struct Server {
             if (!p.closed) read(p);
         });
     }
+    // Snapshot outside the timed loop. Keep raw counters, reduce on CPU 0
+    // only once the entire campaign has finished.
+    static void counters(const char* path) {
+        std::ifstream proc("/proc/stat");
+        std::ofstream out(path);
+        std::string line;
+        for (int i=0;i<5 && std::getline(proc,line);++i)
+            if (i) out<<line<<'\n';
+        out.close();
+        if (!out || !proc) throw std::runtime_error("CPU snapshot");
+    }
     void accept(tcp::socket socket) {
         socket.set_option(tcp::no_delay(true));
         timeval timeout{5,0};
@@ -148,7 +159,7 @@ struct Server {
         res.keep_alive(false);
         if (req.target()=="/start") {
             if (start || subscriptions!=48) res.result(http::status::conflict);
-            else {start=ns()+20000000;began=cpu();}
+            else {counters("window-start");start=ns()+20000000;began=cpu();}
         } else if (req.target()=="/stop") stop=true;
         else if (req.target()!="/probe") res.body()=venue.rest(req.target(),req.body());
         res.prepare_payload();
@@ -171,7 +182,8 @@ struct Server {
             else {
                 if (!injected_close && !venue.deliberate) ++venue.errors;
                 end=after;
-                std::cout<<"PEER_CLOSED end="<<end<<std::endl;
+                counters("window-end");
+                std::cout<<"PEER_CLOSED start="<<start<<" end="<<end<<std::endl;
             }
             if (!lane && writing) venue.market(f.symbol,f.channel,data,send);
         });
@@ -188,6 +200,7 @@ struct Server {
             if (start && !end && (due==INT64_MAX || ns()-start>=due)) {
                 if (replay.done()) {
                     end=ns();
+                    counters("window-end");
                     std::cout<<"REPLAY start="<<start<<" end="<<end<<" cpu_s="<<cpu()-began<<std::endl;
                     for (auto& p:peers) if (!p->orders) p->send("END");
                 } else step();

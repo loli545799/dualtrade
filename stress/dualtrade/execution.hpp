@@ -9,6 +9,7 @@ inline Fixed capital=process_cap,position_cap=process_cap;
 inline std::chrono::microseconds interval{};
 inline unsigned active=working,tokens=safety::single;
 inline bool priority=true,merge=true;
-// Allow for differential transport delay between two adjacent windows.
-inline constexpr auto refill=safety::period+std::chrono::milliseconds(10);
+// At 1x use exactly the production bucket. Preserve the historical
+// simulated guard interval only for amplified load.
+inline std::chrono::milliseconds refill=safety::period;
 } // namespace dt::execution

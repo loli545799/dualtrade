@@ -1,8 +1,46 @@
 #!/usr/bin/env bash
 # Run without any inherited credentials. These checks must fail before network I/O.
 set -euo pipefail
-app=$1
-guard=$2
+app=$(realpath "$1")
+guard=$(realpath "$2")
+sandbox=$(mktemp -d)
+trap 'rmdir "$sandbox"' EXIT
+cd "$sandbox"
+actual_conflict() {
+    local output trace
+    local -a invoke=(env -i)
+    if command -v strace >/dev/null; then
+        # Also fail on attempted network access or credential file lookups.
+        # LeakSanitizer cannot scan a ptraced process.
+        trace=$(mktemp)
+        invoke=(env -i ASAN_OPTIONS=detect_leaks=0 strace -qq -f -e trace=%file,connect,socket -e inject=socket:error=EPERM
+                -o "$trace")
+    fi
+    if output=$("${invoke[@]}" "$app" run okx-swap BTC --strategy sample "$@" 2>&1); then
+        echo "unexpected execution mode accepted" >&2
+        exit 1
+    fi
+    [[ $output == 'error: select one isolated execution mode' ]]
+    if [[ -n ${trace:-} ]]; then
+        if grep -Eq '\.env|socket\(|connect\(' "$trace"; then
+            echo "unexpected resource access, inspect $trace" >&2
+            exit 1
+        fi
+        unlink "$trace"
+    fi
+    [[ -z $(ls -A) ]]
+}
+if [[ ${3:-} == demo-conflicts ]]; then
+    actual_conflict --submit-demo --live-data
+    actual_conflict --submit-demo --shadow
+    actual_conflict --submit-demo --paper
+    exit 0
+fi
+actual_conflict --shadow --paper
+help=$(env -i "$app" 2>&1 || test "$?" = 2)
+grep -Fq 'dualtrade run MARKET' <<<"$help"
+grep -Fq 'dualtrade replay-strategy FILE' <<<"$help"
+grep -Eq 'live-data.*run' <<<"$help"
 markets=$(env -i "$app" markets)
 [[ $(wc -l <<<"$markets") -ge 4 ]]
 [[ $markets == *'binance-um product=perpetual bbo=1 rest=1 pending=0 depth=0 watch=0 ws_cycle=0'* ]]

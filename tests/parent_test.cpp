@@ -21,9 +21,9 @@ int main() {
         Report first{State::partial,unit,10*unit,10*unit,unit,-1};
         first.fee_ccy="BTC";
         CHECK(single.update(1,{},first));
-        Report next{State::partial,2*unit,10*unit,10*unit,unit,-2};
-        next.fee_ccy="USDT";
-        CHECK(!single.update(1,first,next) && single.fee==-1 && single.filled==unit);
+        Report mixed{State::partial,2*unit,10*unit,10*unit,unit,-2};
+        mixed.fee_ccy="USDT";
+        CHECK(!single.update(1,first,mixed) && single.fee==-1 && single.filled==unit);
         for (unsigned round=0;round<2000;++round) {
             Parents parents;
             request.algo=round%2 ? Algorithm::twap : Algorithm::iceberg;

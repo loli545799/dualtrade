@@ -523,7 +523,11 @@ int main(int argc, char** argv) try {
         return run_markets(argv[2], argv[3], [=](const Market& m) { demo(m, cmd, order); });
     }
     std::cerr << "dualtrade markets\n"
-        "optional --live-data for public probe/feed/paper/sweep/multi only\n"
+        "optional --live-data for public probe/feed/paper/sweep/multi and run (--shadow or --paper only)\n"
+        "dualtrade run MARKET SYMBOLS --strategy NAME [--param k=v]... (--shadow | --paper | --submit-demo)\n"
+        "    [--live-data] [--dual] [--workers N] [--cpus LIST] [--seconds N] [--record DIR]\n"
+        "    [--control stdin] [--full-depth] [--warm-us N]\n"
+        "dualtrade replay-strategy FILE --strategy NAME\n"
         "dualtrade multi MARKET BASE[:WEIGHT][,BASE...] WORKERS [COUNT] [--pin|--cpus LIST] [--dual|--dual-first] [--shadow [--seconds N] | --submit-demo]\n"
         "dualtrade probe|paper [all|MARKET] [BASE] [COUNT]\n"
         "dualtrade feed|sweep MARKET [BASE] [DEPTH_COUNT]\n"

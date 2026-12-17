@@ -552,21 +552,41 @@ void paper_path(bool cross) {
     s.e.observing=true;
     CHECK(flow.quote(0,R"({"arg":{"channel":"bbo-tbt","instId":"BTC-USDT"},"data":[{"bids":[["100","1","0","1"]],"asks":[["101","1","0","1"]],"ts":"102","seqId":102}]})",Clock::now())==WireStatus::ok);
     s.t=Clock::now();
+    if (cross) {
+        // The decision BBO can lead depth. Rest our bid strictly inside 100/102.
+        s.q=s.e.d.quote;
+        s.q.bid=101*unit;
+        s.q.ask=102*unit;
+        s.e.quote(s.q,s.t,s.t,s.t);
+    }
     auto& p=s.start();
     CHECK(p.child && p.phase==Phase::working);
     if (!cross) return;
     auto& e=s.e;
     auto next=s.t+200ms;
-    e.d.quote.bid=99*unit;
-    e.d.quote.ask=100*unit;
-    auto* other=e.parents.submit({2,Algorithm::twap,Side::sell,unit,100*unit,0,next,next+1s,1,1,false},e.d.quote,r,next);
+    CHECK(e.d.book.top().bid==100*unit && e.d.book.top().ask==102*unit);
+    CHECK(e.d.active==1 && e.d.working[0].order.price==101*unit);
+    e.d.quote.bid=100*unit;
+    e.d.quote.ask=101*unit;
+    auto* other=e.parents.submit({2,Algorithm::twap,Side::sell,unit,101*unit,0,next,next+1s,1,1,false},e.d.quote,r,next);
     CHECK(other);
     e.tick(next);
     CHECK(p.child && p.phase==Phase::working && other->phase==Phase::working && !other->child);
     auto& w=e.d.strategy;
     CHECK(w.n>=2 && w.exec[w.n-2].state==State::accepted && w.exec[w.n-1].state==State::canceled);
+    CHECK(e.d.active==1 && port.find(port.key(1)) && port.find(port.key(1))->report.state==State::canceled);
+    next+=200ms;
+    e.d.quote=s.q;
+    auto* sweep=e.parents.submit({3,Algorithm::twap,Side::sell,unit,101*unit,0,next,next+1s,1,1,true},e.d.quote,r,next);
+    CHECK(sweep && next>=e.next);
+    auto before=w.n;
+    e.tick(next);
+    CHECK(w.n==before+1 && w.exec[before].parent==3 && w.exec[before].local &&
+          w.exec[before].kind==ExecKind::reject && w.exec[before].code==std::int64_t(Block::risk));
+    CHECK(!sweep->child && sweep->phase==Phase::working && sweep->retry==next+200ms);
+    CHECK(e.d.active==1 && p.child);
     for (auto type:{OrderType::ioc,OrderType::limit,OrderType::fok})
-        CHECK(port.place(materialize({Side::sell,100*unit,unit,type},port.key(2)),e.d.quote)==Block::risk);
+        CHECK(port.place(materialize({Side::sell,101*unit,unit,type},port.key(2)),e.d.quote)==Block::risk);
 }
 } // namespace
 

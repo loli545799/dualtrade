@@ -1,4 +1,8 @@
 #pragma once
+#if !defined(DT_BUILD_LOOPBACK) || defined(DT_LIMITS_PRODUCTION) || defined(DT_CONTEXT_PRODUCTION)
+#error "Incompatible loopback connection_context policy"
+#endif
+#define DT_CONTEXT_LOOPBACK 1
 #include <dualtrade/network.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/ssl.hpp>

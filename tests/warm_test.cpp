@@ -21,8 +21,8 @@ unsigned random_ids{};
 struct Sandbox {
     std::filesystem::path from=std::filesystem::current_path(),path;
     Sandbox() {
-        char name[]="/tmp/dualtrade-warm-XXXXXX";
-        CHECK(::mkdtemp(name));
+        auto name=(std::filesystem::temp_directory_path()/"dualtrade-warm-XXXXXX").string();
+        CHECK(::mkdtemp(name.data()));
         path=name;
         std::filesystem::current_path(path);
     }

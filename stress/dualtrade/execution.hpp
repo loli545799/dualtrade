@@ -1,4 +1,8 @@
 #pragma once
+#if !defined(DT_BUILD_LOOPBACK) || defined(DT_LIMITS_PRODUCTION) || defined(DT_CONTEXT_PRODUCTION)
+#error "Incompatible loopback execution policy"
+#endif
+#define DT_LIMITS_LOOPBACK 1
 #include <dualtrade/limits.hpp>
 
 // Only the loopback target has this include root. Immutable after startup.

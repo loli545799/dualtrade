@@ -1,6 +1,11 @@
 #include "strategy.hpp"
 #include "strategy_market.hpp"
 #include "strategy_private.hpp"
+#include <dualtrade/execution.hpp>
+#include <dualtrade/connection_context.hpp>
+#if !defined(DT_LIMITS_LOOPBACK) || !defined(DT_CONTEXT_LOOPBACK) || defined(DT_LIMITS_PRODUCTION) || defined(DT_CONTEXT_PRODUCTION)
+#error "The loopback client requires isolated policies"
+#endif
 #include "../tests/count_allocations.hpp"
 #include <csignal>
 #include <filesystem>
@@ -225,11 +230,13 @@ template<bool Private> void execute(Session& run,std::span<const Symbol> symbols
         file.exceptions(std::ios::failbit|std::ios::badbit);
         auto total=std::make_unique<Metrics>();
         unsigned active=0,parents=0;
+        std::uint64_t denials=0;
         for (auto& f:feeds) {
             if constexpr (Private) {
                 f->port.cleanup();
                 f->e.tick(Timer::now());
                 f->save(file);
+                denials+=f->port.writes().denials;
                 active+=f->e.d.active;
                 parents+=f->e.parents.all().size();
             }
@@ -243,7 +250,7 @@ template<bool Private> void execute(Session& run,std::span<const Symbol> symbols
         out<<"WORKER lane="<<lane<<" seconds="<<elapsed<<" cpu_s="<<used<<" frames="<<w.frames
             <<" lost="<<w.quotes.lost<<" allocations="<<w.work.calls+w.network.calls
             <<" io_new="<<w.network.calls<<" io_bytes="<<w.network.bytes<<" active="<<active
-            <<" parents="<<parents<<" gaps="<<w.gaps<<" recoveries="<<w.recoveries
+            <<" token_denials="<<denials<<" parents="<<parents<<" gaps="<<w.gaps<<" recoveries="<<w.recoveries
             <<" recovery_ns="<<w.recovery_ns<<'\n';
         if (failure) {
             try {std::rethrow_exception(failure);}

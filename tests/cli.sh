@@ -40,7 +40,7 @@ if [[ ${3:-} == demo-conflicts ]]; then
 fi
 actual_conflict --shadow --paper
 launch=(env -i)
-if [[ ${3:-} == tsan ]]; then launch+=(/usr/bin/python3 -B "$runner"); fi
+if [[ ${3:-} == tsan ]]; then launch+=("TMPDIR=$sandbox" /usr/bin/python3 -B "$runner"); fi
 help=$(env -i "$app" 2>&1 || test "$?" = 2)
 grep -Fq 'dualtrade run MARKET' <<<"$help"
 grep -Fq 'dualtrade replay-strategy FILE' <<<"$help"

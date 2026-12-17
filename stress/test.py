@@ -1,5 +1,9 @@
 """CTest smoke, isolation checks and synthetic clock alignment."""
 import json
+import os
+import re
+import shlex
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -46,21 +50,86 @@ def smoke(folder, build, tsan):
     assert result["risk"][0]["admitted"]==result["risk"][0]["closed"]
 
 
+def rate(folder, build, tsan):
+    tape=folder/"tiny.full"
+    fixture(tape)
+    path=folder/"limited"
+    output,_=run(path,build,tape,tsan=tsan,mode="chase",speed=10,rate=500,
+                 pool=256,factor=1,seconds=2)
+    result=summarize(path)
+    denials=sum(int(w["token_denials"]) for w in result["workers"])
+    print("token_denials",denials,result["invariant"],result["risk"])
+    assert "tokens=60 " in output and denials>0
+    assert result["n"]==160 and min(result["arrive"])>0
+    assert all(result["invariant"][key]=="0" for key in ("errors","50011","50061","active"))
+    assert all(w["active"]=="0" for w in result["workers"])
+
+
+def graph(build):
+    regular={"trading", "network", "dualtrade", "mock_exchange", "capture_public"}
+    isolated={"loopback", "dualtrade_stress"}
+    seen=set()
+    for row in json.loads((build.parent/"compile_commands.json").read_text()):
+        args=shlex.split(row["command"])
+        match=re.search(r"CMakeFiles/([^/]+)\.dir/", args[args.index("-o")+1])
+        if not match or match[1] not in regular|isolated:
+            continue
+        target=match[1]
+        seen.add(target)
+        paths=[]
+        it=iter(args)
+        for arg in it:
+            for flag in ("-I","-isystem","-iquote"):
+                if arg.startswith(flag):
+                    paths.append((Path(row["directory"])/(arg[len(flag):] or next(it))).resolve())
+                    break
+        if target in regular:
+            assert not any(p==HERE or HERE in p.parents for p in paths), row
+        else:
+            assert paths.index(HERE)<paths.index(HERE.parent/"include"), row
+    assert seen==regular|isolated, seen
+    names=subprocess.check_output(["nm","-C", build.parent/"dualtrade"],text=True)
+    assert names and not re.search(r"dt::net::(configure|listen_port|leaf)\b", names)
+
+
+def reject(folder, prod, opt, tsan):
+    trace=folder/"production.strace"
+    tracer=shutil.which("strace")
+    if not tracer:
+        raise RuntimeError("strace required for production option checks")
+    cmd=["env","-i","ASAN_OPTIONS=detect_leaks=0",tracer,"-qq","-f","-e","trace=%file,connect,socket,mmap",
+         "-e","inject=socket:error=EPERM","-o",trace,prod,"run","okx-swap","BTC",
+         "--strategy","sample","--shadow","--"+opt,"1"]
+    with tempfile.TemporaryDirectory(dir=folder) as empty:
+        for _ in range(64 if tsan else 1):
+            p=subprocess.run(cmd,cwd=empty,env={"PATH":os.defpath},stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT,text=True,timeout=15)
+            calls=trace.read_text()
+            assert not any(Path(empty).iterdir()) and not re.search(r"\.env|socket\(|connect\(",calls), opt
+            if tsan and "FATAL: ThreadSanitizer: unexpected memory mapping" in p.stdout:
+                continue
+            # strace already owns ptrace. Identify the GCC TSan loader collision
+            # by its fixed allocator reservation immediately before SIGSEGV.
+            if (tsan and p.returncode==-11 and not p.stdout and
+                    re.search(r"mmap\(0x7b0000000000, .*MAP_FIXED.* = 0x7b0000000000\n\d+ +--- SIGSEGV",calls)):
+                continue
+            if p.returncode!=1 or p.stdout.strip()!="error: unknown run option":
+                raise AssertionError((opt,p.returncode,p.stdout,calls[-600:]))
+            return
+    raise RuntimeError("TSan did not start")
+
+
 def guards(folder, build, tsan):
     prod=build.parent/"dualtrade"
-    root=HERE.parent
     options=("port host key cert probe stop interval-us capital factor pool active merge priority "
              "mode rate burst period-ms capacity depth offset-us jitter-us drop-every private tape "
              "speed disconnect cut partial reject duplicate overload delay-us").split()
     for opt in options:
-        code, out=launch(folder, "production",
-            [prod, "run", "okx-swap", "BTC", "--strategy", "sample", "--shadow", "--"+opt, 1], 90, tsan)
-        if code!=1 or "unknown run option" not in out:
-            raise AssertionError((opt, code, out))
+        reject(folder,prod,opt,tsan)
     for address in ("localhost", "127.1", "127.0.0.2", "0.0.0.0", "192.0.2.1", "::1"):
         code, out=launch(folder, "address", [build/"dualtrade_stress","--host",address], 90, tsan)
         assert code==1 and "literal 127.0.0.1 required" in out, (address, code, out)
-    assert subprocess.run(["grep", "-REn", r"#\s*include.*stress/|DT_STRESS", root/"include", root/"src"]).returncode==1
+
     assert b"literal 127.0.0.1 required" not in prod.read_bytes()
     client=(build/"dualtrade_stress").read_bytes()
     assert b"literal 127.0.0.1 required" in client and b".env.okx" not in client
@@ -93,12 +162,18 @@ def stats():
     data["5"]=[point(30,(1,2,3,4))]
     assert growing(data["5"][0]["quarters"]) and knee(data)=="5"
     assert knee({"1":[point(5)],"max":[point(10)]}) is None
+    spikes={"1":[point(5)]*3,"max":[point(1),point(1000),point(2)]}
+    assert knee(spikes) is None
+    spikes["max"]=[point(11),point(11),point(1)]
+    assert knee(spikes)=="max"
 
 
 if __name__=="__main__":
-    if sys.argv[1]=="stats":
+    if sys.argv[1]=="graph":
+        graph(Path(sys.argv[2]).resolve())
+    elif sys.argv[1]=="stats":
         stats()
     else:
         with tempfile.TemporaryDirectory() as tmp:
-            {"guards": guards, "smoke": smoke}[sys.argv[1]](
+            {"guards": guards, "smoke": smoke, "rate": rate}[sys.argv[1]](
                 Path(tmp), Path(sys.argv[2]).resolve(), "tsan" in sys.argv)

@@ -39,6 +39,7 @@ struct WriteTrace {
     };
     std::array<Sample,3*execution::pool> rows{};
     unsigned size{},first{},dropped{};
+    std::uint64_t denials{}; // Blocked pump attempts, including orders that later expire.
     void boundary() noexcept {first=size;}
     void append(const Queued& q) noexcept {
         if (size==rows.size()) {++dropped;return;}

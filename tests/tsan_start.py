@@ -6,6 +6,8 @@ import sys
 
 def run(cmd, data=None):
     env = {"PATH": os.defpath, "TSAN_OPTIONS": "halt_on_error=1"}
+    if "TMPDIR" in os.environ:
+        env["TMPDIR"] = os.environ["TMPDIR"]
     debug = ["gdb", "--nx", "--nh", "--batch", "--return-child-result",
              "-ex", "set disable-randomization off", "-ex", "set startup-with-shell off",
              "-ex", "set auto-load off", "-ex", "set print thread-events off", "-ex", "run",

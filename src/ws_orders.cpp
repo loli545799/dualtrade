@@ -336,7 +336,11 @@ void WsOrders::pump() {
     auto now=Clock::now();
     if (action==Action::place && gateway_.recovery_required()) return;
     auto& tokens=action==Action::place ? *place_tokens_ : *cancel_tokens_;
-    if (!tokens.take(rows.size(),now)) {staged_.blocked(rows.size(),now);return;}
+    if (!tokens.take(rows.size(),now)) {
+        if (trace_) ++trace_->denials;
+        staged_.blocked(rows.size(),now);
+        return;
+    }
     if (action==Action::cancel && rows.size()>1) {
         std::array<std::string_view,ws_cancel_limit> ids;
         unsigned n=0;

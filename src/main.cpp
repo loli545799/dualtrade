@@ -3,6 +3,11 @@
 #include "dualtrade/journal.hpp"
 #include "sessions.hpp"
 #include "strategy_run.hpp"
+#include <dualtrade/execution.hpp>
+#include <dualtrade/connection_context.hpp>
+#if defined(DT_LIMITS_LOOPBACK) || defined(DT_CONTEXT_LOOPBACK) || !defined(DT_LIMITS_PRODUCTION) || !defined(DT_CONTEXT_PRODUCTION)
+#error "The CLI requires production policies"
+#endif
 #include "affinity.hpp"
 #include "dualtrade/runner.hpp"
 #include <algorithm>
@@ -17,6 +22,12 @@ namespace {
 using namespace dt;
 using namespace std::chrono;
 using namespace std::string_view_literals;
+static_assert(execution::interval==safety::interval && execution::working==safety::working &&
+              execution::pool==safety::pool && execution::process_cap==safety::process_cap &&
+              execution::position_cap==safety::position_cap && execution::capital==safety::process_cap &&
+              execution::active==safety::working && execution::tokens==safety::single &&
+              execution::token_capacity==safety::single && execution::refill==safety::period &&
+              execution::priority && execution::merge);
 int count_arg(std::string_view s) {
     int n = 0;
     const auto end = s.data() + s.size();

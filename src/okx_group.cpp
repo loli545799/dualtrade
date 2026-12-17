@@ -83,6 +83,9 @@ void Group::write_next(Channel& ch) {
             if (ec) return fail(ch,std::make_exception_ptr(boost::system::system_error(ec)));
             conn->writes.complete(t3);
             if (!conn->writes.empty()) write_next(ch);
+            else if (ch.scheduled) {
+                try {ch.scheduled->pump();} catch (...) {fail(ch,std::current_exception());}
+            }
         });
     // This executor is single-threaded. The completion handler cannot
     // consume the front slot until we give control back to Asio.

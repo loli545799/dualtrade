@@ -1,0 +1,62 @@
+#pragma once
+#include "close_session.hpp"
+#include "dualtrade/journal.hpp"
+#include "dualtrade/strategy.hpp"
+#include <mutex>
+
+namespace dt::strategy {
+// Constructed only after validation of the explicit demo mode. The REST
+// helper receives copies, never references into the executor-owned OMS.
+struct PrivateSetup {
+    RiskLane& risk;
+    unsigned index;
+    const Keys* keys;
+    std::mutex& journal;
+    boost::asio::thread_pool* helper;
+    std::atomic<bool>& kill;
+    std::atomic<unsigned>& ready;
+};
+class OkxWsPort {
+    const Market& market_;
+    PrivateSetup setup_;
+    Rules rules_;
+    Https http_;
+    Gateway gateway_;
+    RecoveryGate gate_;
+    Journal journal_;
+    std::vector<std::string> ids_;
+    unsigned used_{};
+    bool recorded_{},opened_{},closing_{},limited_{};
+    okstream::Group& group_;
+    okstream::Channel* channel_{};
+    Tokens places_,cancels_;
+    std::unique_ptr<WsOrders> router_;
+    std::future<Reconcile> sync_;
+    std::exception_ptr failure_;
+    std::array<Time,safety::pool> deadlines_{};
+    std::array<std::int64_t,safety::pool> errors_{};
+    unsigned index(std::string_view) const noexcept;
+    void reconcile();
+    void record();
+public:
+    static constexpr bool shadow=false,paper=false;
+    PositionBook initial;
+    OkxWsPort(const Market&,Rules,PrivateSetup,okstream::Group&,unsigned);
+    ~OkxWsPort();
+    std::string_view key(unsigned n) const noexcept {return ids_[n];}
+    bool connected() const noexcept {return !group_.stopped && channel_->active && router_ && router_->ready() && gate_.ready() && !failure_;}
+    std::uint64_t generation() const noexcept {return gate_.connection();}
+    const ManagedOrder* find(std::string_view id) const noexcept {return gateway_.orders().find(id);}
+    Block place(const Order&,const Quote&) noexcept;
+    Block cancel(const Order&) noexcept;
+    void settle(const Order&,const Report&) noexcept;
+    void pump() noexcept;
+    void service();
+    void closing() noexcept {closing_=true; if (router_) router_->stop_placements();}
+    bool pending() const noexcept;
+    std::int64_t error(std::string_view id) const noexcept;
+    void cleanup();
+    void compare(const PositionBook&,std::ostream&);
+};
+static_assert(ExecutionPort<OkxWsPort>);
+} // namespace dt::strategy

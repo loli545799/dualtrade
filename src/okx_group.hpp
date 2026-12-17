@@ -16,6 +16,7 @@ class QuoteWarmup;
 struct Channel {
     std::string route,subscription;
     Frame frame;
+    WsOrders* scheduled{}; // only while the private generation is active
     const Keys* login{};
     std::int64_t offset_ms{};
     std::function<void()> opened;

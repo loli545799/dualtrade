@@ -63,6 +63,24 @@ void router(unsigned mode) {
 }
 }
 int main() {
+    {
+        ws_fixture::Mock api;
+        Gateway g({api.m,api},fixtures::keys);
+        g.prepare();
+        Tokens place,cancel;
+        std::atomic<bool> stop{};
+        WsWriteQueue writes;
+        WsOrders ws(g,writes,[](bool){std::abort();});
+        ws.schedule(place,cancel,&stop);
+        ws.receive(ws_fixture::subscribe(api.m),{});
+        auto q=fixtures::quote(api.m.venue);
+        q.exchange_ms=now_ms();
+        auto o=order(1);
+        CHECK(ws.stage(Action::place,o,q));
+        stop=true;
+        ws.pump();
+        CHECK(!ws.waiting() && writes.empty() && g.orders().at(o.id).report.state==State::rejected);
+    }
     Tokens bucket;
     auto now=Clock::now();
     CHECK(bucket.take(20,now) && bucket.take(20,now) && bucket.take(20,now));

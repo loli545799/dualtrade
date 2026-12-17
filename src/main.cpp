@@ -355,6 +355,7 @@ int main(int argc, char** argv) try {
                 else throw std::invalid_argument("unknown strategy parameter");
             } else if (key=="--strategy") o.strategy=value();
             else if (key=="--record") o.record=value();
+            else if (key=="--control" && value()=="stdin") o.control=true;
             else if (key=="--paper") o.paper=true;
             else if (key=="--shadow" || key=="--submit-demo") {}
             else if (key=="--workers") o.lanes.workers=count_arg(value());

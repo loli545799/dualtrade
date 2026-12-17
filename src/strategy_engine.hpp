@@ -26,6 +26,11 @@ template<Strategy S,ExecutionPort P> struct Engine {
         pending[tail++]=e;
     }
     void refresh() noexcept {
+        if constexpr (requires {port.service();}) {
+            bool paused=!port.connected();
+            if (paused!=recovering) defer(FeedStatus{Channel::orders,paused ? Health::gap : Health::live,now});
+            recovering=paused;
+        }
         auto why=stopping ? Block::stopping : recovering ? Block::recovering :
             kill.load(std::memory_order_relaxed) ? Block::risk :
             !d.quote.bid || now-d.quote.received>safety::stale ? Block::stale : Block::none;
@@ -92,6 +97,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
             slots[d.active]={order};
             d.working[d.active++]={id,pid,plan.order,0,State::unknown};
             next=now+safety::interval;
+            if constexpr (P::paper) defer(ExecEvent{ExecKind::ack,id,pid,State::accepted,0,0,0,0,0,0,0,false,false});
             if (reason==Block::unknown) recovering=true;
             refresh();
         }
@@ -120,10 +126,12 @@ template<Strategy S,ExecutionPort P> struct Engine {
             if (!delta || (delta->fee && !base && current.fee_ccy!="USDT") ||
                 !d.position.apply(w.order.side,*delta,d.rules.contract,base)) return fail();
         }
+        std::int64_t code{};
+        if constexpr (requires {port.error(s.order.id);}) code=port.error(s.order.id);
         auto kind=delta ? ExecKind::fill : current.state==State::rejected ? ExecKind::reject :
                   current.state==State::accepted ? ExecKind::ack : ExecKind::update;
         defer(ExecEvent{kind,w.id,w.parent,current.state,current.filled,delta ? delta->price : 0,
-            delta ? delta->size : 0,current.average,current.fee,0,current.fill_time,delta && delta->derived,false});
+            delta ? delta->size : 0,current.average,current.fee,code,current.fill_time,delta && delta->derived,false});
         if (auto p=parents.find(w.parent)) {
             if (!p->update(w.id,s.report,current)) return fail();
             defer(p->event(p->phase==Phase::done ? ParentKind::done : ParentKind::progress));
@@ -197,6 +205,20 @@ template<Strategy S,ExecutionPort P> struct Engine {
             collect();
         }
         head=tail=0;
+        if constexpr (requires {port.pump();}) port.pump();
+    }
+    void command(const Command& c,Time t) noexcept {
+        now=t;
+        if (c.kind==CommandKind::stop) kill=true;
+        if (c.kind==CommandKind::resume && !stopping && !failed) kill=false;
+        refresh();
+        if (c.kind==CommandKind::submit) {
+            ParentRequest p{c.id,c.algo,c.side,c.quantity,c.limit,c.display,now,
+                now+std::chrono::milliseconds(c.duration_ms),c.slices,c.ticks,c.sweep};
+            intent({Operation::submit_parent,c.id,{},p});
+        } else if (c.kind==CommandKind::cancel) intent({Operation::cancel_parent,c.id,{},{}});
+        defer(c);
+        tick(now);
     }
     void tick(Time t) noexcept {
         now=t;

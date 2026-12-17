@@ -49,6 +49,7 @@ public:
         return ready_ && now>=synced_ && now>=prepared_ && now<=synced_+life && now<=prepared_+life;
     }
     OrderManager& orders() { return orders_; }
+    const OrderManager& orders() const { return orders_; }
     void sync_orders(const OnOrder&);
     std::int64_t clock_offset() const noexcept {return offset_;}
     bool recovery_required() const noexcept { return recovery_required_; }

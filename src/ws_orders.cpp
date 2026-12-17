@@ -283,7 +283,7 @@ bool WsOrders::stage(Action action,const Order& o,const Quote& q) {
     auto ms=now_ms()+gateway_.offset_;
     auto* entry=gateway_.orders_.find(o.id);
     if (action==Action::place) {
-        if (entry || q.exchange_ms<ms-2000 || q.exchange_ms>ms+250) return false;
+        if (stopping_ || (kill_ && kill_->load()) || entry || q.exchange_ms<ms-2000 || q.exchange_ms>ms+250) return false;
         gateway_.validate_place(o,q);
         gateway_.register_place(o);
     } else if (action!=Action::cancel || !entry || terminal(entry->report.state)) return false;
@@ -291,7 +291,20 @@ bool WsOrders::stage(Action action,const Order& o,const Quote& q) {
 }
 
 void WsOrders::pump() {
-    if (!staged_.size() || !writes_.empty() || !ready()) return;
+    if (!ready() || !writes_.empty()) return;
+    while (staged_.size()) {
+        auto& row=staged_.front();
+        auto& entry=gateway_.orders_.at(row.order.id);
+        if (row.action==Action::place && (stopping_ || (kill_ && kill_->load()) ||
+            now_ms()+gateway_.offset_>=row.expires)) {
+            // Nothing was published to Beast. A late callback cannot send
+            // this ID and no outside order can be canceled on its behalf.
+            if (entry.report.state==State::unknown) gateway_.orders_.apply(entry.order,{State::rejected,0});
+            staged_.pop(1);
+        } else if (row.action==Action::cancel && terminal(entry.report.state)) staged_.pop(1);
+        else break;
+    }
+    if (!staged_.size()) return;
     auto action=staged_.front().action;
     auto limit=action==Action::place ? 16u : 32u;
     if (pending_.size()>=limit) return;
@@ -304,6 +317,18 @@ void WsOrders::pump() {
     }
     auto& tokens=action==Action::place ? *place_tokens_ : *cancel_tokens_;
     if (!tokens.take(rows.size(),now)) return;
+    if (action==Action::cancel && rows.size()>1) {
+        std::array<std::string_view,ws_cancel_limit> ids;
+        unsigned n=0;
+        for (const auto& row:rows) {
+            auto& entry=gateway_.orders_.at(row.order.id);
+            if (!terminal(entry.report.state)) ids[n++]=entry.order.id;
+        }
+        staged_.pop(rows.size());
+        if (n>1) cancel_batch(std::span(ids).first(n));
+        else if (n) cancel(ids[0]);
+        return;
+    }
     bool idle=writes_.push([&](WsFrame& msg) {
         auto requests=pending_;
         Batch batch;

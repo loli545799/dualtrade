@@ -6,6 +6,7 @@
 #include <array>
 #include <boost/static_string/static_string.hpp>
 #include <memory>
+#include <atomic>
 #include <vector>
 
 namespace dt {
@@ -124,6 +125,8 @@ class WsOrders {
     } batch_;
     Outbox staged_;
     Tokens* place_tokens_{},*cancel_tokens_{};
+    const std::atomic<bool>* kill_{};
+    bool stopping_{};
     std::uint64_t sequence_{};
     void check_session() const;
     void publish(bool idle);
@@ -145,7 +148,9 @@ public:
     void place(const Order& order, const Quote& quote) { enqueue(Action::place, order, &quote); }
     void cancel(std::string_view id);
     // Only the multi-order runner opts in. Token owners outlive reconnects.
-    void schedule(Tokens& places,Tokens& cancels) noexcept {
+    void stop_placements() noexcept {stopping_=true;}
+    void schedule(Tokens& places,Tokens& cancels,const std::atomic<bool>* kill=nullptr) noexcept {
+        kill_=kill;
         place_tokens_=&places; cancel_tokens_=&cancels;
     }
     bool stage(Action,const Order&,const Quote&);

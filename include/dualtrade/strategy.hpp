@@ -55,11 +55,16 @@ struct ParentEvent {
 enum class CommandKind { submit,cancel,stop,resume,parameter };
 struct Command {
     CommandKind kind;
-    ParentRequest parent;
+    Id id;
+    Algorithm algo;
+    Side side;
+    Fixed quantity,limit,display;
+    unsigned duration_ms,slices,ticks;
+    bool sweep;
     char key[32];
     std::int64_t value;
 };
-static_assert(std::is_trivially_copyable_v<Command> && std::is_standard_layout_v<Command>);
+static_assert(std::is_trivial_v<Command> && std::is_standard_layout_v<Command>);
 struct WorkingOrder {Id id,parent; ChildRequest order; Fixed filled; State state;};
 class Intents {
     std::array<Intent,16> entries_;

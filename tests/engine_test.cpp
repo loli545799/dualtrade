@@ -39,7 +39,7 @@ int main() {
     Count alloc;
     count(alloc,[&] {
         engine.quote(q,t,t,t);
-        CHECK(engine.d.strategy.callbacks==2 && engine.d.position.net==unit && !engine.d.active);
+        CHECK(engine.d.strategy.callbacks==3 && engine.d.position.net==unit && !engine.d.active);
         auto fok=materialize({Side::buy,q.ask,unit,OrderType::fok},port.key(1));
         CHECK(port.place(fok,q)==Block::none && port.find(fok.id)->report.state==State::canceled);
         auto limit=materialize({Side::buy,q.bid,unit,OrderType::limit},port.key(2));

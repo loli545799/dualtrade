@@ -3,7 +3,7 @@
 set +x
 set -euo pipefail
 for arg in "$@"; do
-    if [[ $arg == --live-data || $arg == --shadow ]]; then
+    if [[ $arg == --live-data || $arg == --shadow || $arg == --paper ]]; then
         # A public command must reach the CLI without loading any keys.
         cd "$(dirname "$0")/.."
         exec ./build/dualtrade "$@"
@@ -54,7 +54,7 @@ load_okx_demo() {
     for key in "${!fields[@]}"; do export "$key=${fields[$key]}"; done
 }
 case "${1:-}" in
-    multi)
+    multi|run)
         if [[ ${!#} != --submit-demo ]]; then exec ./build/dualtrade "$@"; fi
         ;;
     account|snapshot|recover|watch|query|place|cancel|cycle|ws-cycle) ;;

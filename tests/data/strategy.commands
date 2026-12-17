@@ -1,0 +1,6 @@
+BTC submit 7 twap buy 0.12 100.5 4000 4 0
+BTC set quantity=1000000
+stop
+resume
+BTC submit 8 iceberg buy 0.09 100.5 3000 0.03 2
+BTC cancel 8

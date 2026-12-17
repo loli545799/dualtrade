@@ -18,10 +18,10 @@ Fixed gross(Fixed price,Fixed size,Fixed contract) {
 bool ProcessRisk::take(Fixed amount,Clock::time_point now,Local* credit) {
     using namespace std::chrono;
     const auto tick=duration_cast<nanoseconds>(now.time_since_epoch()).count();
-    constexpr auto spacing=duration_cast<nanoseconds>(safety::interval).count();
+    const auto spacing=duration_cast<nanoseconds>(execution::interval).count();
     auto next=next_ns_.load(std::memory_order_relaxed);
     if (amount<=0 || amount>demo_cap || tick<next || tick>INT64_MAX-spacing) return false;
-    if (!(credit ? credit->take(amount) : capital_.take(amount))) return false;
+    if (!(credit ? credit->take(amount) : capital_.take(amount,execution::capital))) return false;
     if (next_ns_.compare_exchange_strong(next,tick+spacing)) return true;
     if (credit) credit->settle(amount); else capital_.settle(amount);
     return false;

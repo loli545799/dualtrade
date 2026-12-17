@@ -118,7 +118,7 @@ std::vector<JournalRecord> Journal::unresolved() const {
 }
 
 std::vector<std::string> Journal::reserve(size_t count) const {
-    if (!count || count > 256) throw std::invalid_argument("invalid reservation count");
+    if (!count || count > execution::pool) throw std::invalid_argument("invalid reservation count");
     std::vector<std::string> ids;
     std::vector<JournalRecord> rows;
     ids.reserve(count);

@@ -1,5 +1,6 @@
 #pragma once
 #include "record.hpp"
+#include "minutes.hpp"
 #include <atomic>
 
 namespace dt::strategy {
@@ -7,6 +8,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
     Dispatcher<S> d;
     P& port;
     Metrics& metrics;
+    profile::Minutes* minutes{};
     RunStop& kill;
     Fixed opening_base{};
     Parents parents;
@@ -24,7 +26,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
         std::uint64_t canceled_on{},retry_tick{};
         bool cancel_requested{};
     };
-    std::array<Child,safety::working> slots{};
+    std::array<Child,execution::working> slots{};
     Engine(const Market& m,Rules r,Parameters p,P& output,Metrics& data,RunStop& stop)
         :d(m,r,p),port(output),metrics(data),kill(stop) {}
 
@@ -65,7 +67,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
         if (order_error(d.market,o,d.rules,d.quote,now)) return Block::invalid;
         if constexpr (!P::shadow) {
             if (serial>=d.params.pool) return Block::capacity;
-            if (d.active>=slots.size()) return Block::risk;
+            if (d.active>=execution::active) return Block::risk;
             if (now<next) return Block::risk;
             using I=__int128_t;
             const I net=I(d.position.net)-opening_base;
@@ -78,7 +80,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
             I value;
             if (exposure>0 && (__builtin_mul_overflow(exposure,I(std::max(o.price,d.quote.ask)),&value) ||
                 __builtin_mul_overflow(value,I(d.rules.contract),&value) ||
-                value>I(safety::position_cap)*unit*unit)) return Block::risk;
+                value>I(execution::position_cap)*unit*unit)) return Block::risk;
         }
         return Block::none;
     }
@@ -120,7 +122,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
             if (parent) parent->placed(id,plan);
             slots[d.active]={order};
             d.working[d.active++]={id,pid,plan.order,0,State::unknown};
-            next=now+safety::interval;
+            next=now+execution::interval;
             if constexpr (P::paper) defer(ExecEvent{ExecKind::ack,id,pid,State::accepted,0,0,0,0,0,0,0,false,false});
             if (reason==Block::unknown) orders_health(true);
             refresh();
@@ -290,6 +292,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
             auto elapsed=nanos(decision-read);
             auto idle=nanos(read-prior);
             metrics.latency.add(elapsed);
+            if (minutes) minutes->add(read,elapsed);
             metrics.idle[(idle>=100000)+(idle>=1000000)+(idle>=10000000)+(idle>=100000000)].add(elapsed);
         }
         drain();

@@ -1,6 +1,6 @@
 #pragma once
 #include "dualtrade/ws_orders.hpp"
-#include "tls.hpp"
+#include <dualtrade/connection_context.hpp>
 #include "twin.hpp"
 
 namespace dt::okstream {

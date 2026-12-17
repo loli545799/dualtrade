@@ -25,6 +25,7 @@ class OkxWsPort {
     RecoveryGate gate_;
     Journal journal_;
     std::vector<std::string> ids_;
+    boost::unordered_flat_map<std::string_view,unsigned> lookup_;
     unsigned used_{};
     bool recorded_{},opened_{},closing_{},limited_{};
     okstream::Group& group_;
@@ -38,8 +39,8 @@ class OkxWsPort {
     Time refresh_at_{};
     okstream::Flow receive(std::string_view);
     std::exception_ptr failure_;
-    std::array<Time,safety::pool> deadlines_{};
-    std::array<std::int64_t,safety::pool> errors_{},cancel_errors_{};
+    std::array<Time,execution::pool> deadlines_{};
+    std::array<std::int64_t,execution::pool> errors_{},cancel_errors_{};
     unsigned index(std::string_view) const noexcept;
     void reconcile();
     void record();
@@ -77,6 +78,7 @@ public:
     bool pending() const noexcept;
     std::int64_t error(std::string_view id) const noexcept;
     void cleanup();
+    const WriteTrace& writes() const noexcept {return trace_;}
     void compare(const PositionBook&,std::ostream&);
 };
 static_assert(ExecutionPort<OkxWsPort>);

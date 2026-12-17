@@ -31,8 +31,8 @@ Fixed gross(Fixed price,Fixed size,Fixed contract);
 // Admissions share a process budget. Reports never grant credit. A partial
 // fill is charged for the rest of this run, even after the order is closed.
 class ProcessRisk {
-    Quota<safety::process_cap> capital_;
-    using Local=Credit<safety::process_cap,8*unit>;
+    Quota<execution::process_cap> capital_;
+    using Local=Credit<execution::process_cap,8*unit>;
     alignas(64) std::atomic<std::int64_t> next_ns_{};
     friend class RiskLane;
     friend struct RiskProbe;
@@ -45,10 +45,10 @@ class RiskLane {
     ProcessRisk& process_;
     ProcessRisk::Local credit_;
     bool split_;
-    SpscRing<RiskReport,8> queue_;
+    SpscRing<RiskReport,execution::working> queue_;
     struct Hold {std::uint64_t id{}; Fixed amount{};};
-    PendingBatch<RiskReport,max_symbols*safety::working> pending_;
-    std::array<std::array<Hold,safety::working>,max_symbols> open_{};
+    PendingBatch<RiskReport,max_symbols*execution::working> pending_;
+    std::array<std::array<Hold,execution::working>,max_symbols> open_{};
     friend struct RiskProbe;
     template<class Take>
     bool admit_if(unsigned symbol,Fixed amount,std::uint64_t id,Take take) {

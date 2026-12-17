@@ -118,6 +118,7 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
     run_workers(symbols,o.lanes,[&](unsigned lane,auto ids,RiskLane& risk) {
         net::Context ctx;
         profile::FrameWindow window;
+        profile::Minutes minutes(lane,allowed);
         std::unique_ptr<asio::thread_pool> helper;
         if constexpr (F::demo) {
             helper=std::make_unique<asio::thread_pool>(1);
@@ -186,8 +187,10 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                         if (now>=session.start.load()) {
                             if (o.warm_us) warm_at=now+period;
                             stop=session.start.load()+std::chrono::seconds(o.lanes.seconds);
+                            minutes.start(session.start.load());
                             for (auto& f:feeds) {
                                 auto& engine=f->engine;
+                                engine.minutes=&minutes;
                                 engine.observing=true;
                                 if constexpr (F::depth) engine.defer(FeedStatus{Channel::books,Health::live,now});
                                 if constexpr (F::trades) engine.defer(FeedStatus{Channel::trades,Health::live,now});
@@ -203,6 +206,7 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                     }
                 }
                 if (now>=stop) break;
+                minutes.advance(now);
                 ctx.io.restart();
                 ctx.io.run_until(std::min({stop,warm_at,now+10ms}));
                 if (Clock::now()>=warm_at) {
@@ -221,6 +225,8 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                 if (!next) std::this_thread::sleep_for(10ms);
             }
             auto used=cpu()-before;
+            minutes.finish(std::min(stop,Clock::now()));
+            for (auto& f:feeds) f->engine.minutes=nullptr;
             shutdown();
             for (auto& f:feeds) if (f->sockets.failure) std::rethrow_exception(f->sockets.failure);
             if (!session.abort) {

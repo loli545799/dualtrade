@@ -8,10 +8,31 @@
 
 namespace dt::okstream {
 namespace ws=beast::websocket;
+std::string subscribe(const Market& m,std::string channel) {
+    auto arg=R"({"op":"subscribe","args":[{"channel":")"+channel+R"(","instId":")"+m.symbol+'"';
+    if (channel=="orders") arg+=m.traits().perpetual ? R"(,"instType":"SWAP")" : R"(,"instType":"SPOT")";
+    return arg+"}]}";
+}
 // Outstanding Beast operations own the retired connection, including its
 // write buffers. No operation can advance a replacement connection.
+// Beast ssl_stream grows a dynamic buffer for scatter writes. Pass one
+// contiguous prefix instead. Only one write may be in flight per stream.
+struct FrameTls : Tls {
+    using Tls::Tls;
+    std::array<char,16384> scratch;
+    template<class Buffers,class Handler>
+    auto async_write_some(const Buffers& data,Handler&& handler) {
+        auto n=asio::buffer_copy(asio::buffer(scratch),data);
+        return Tls::async_write_some(asio::const_buffer(scratch.data(),n),std::forward<Handler>(handler));
+    }
+};
+template<class Handler>
+void async_teardown(beast::role_type role,FrameTls& tls,Handler&& handler) {
+    using ws::async_teardown;
+    async_teardown(role,static_cast<Tls&>(tls),std::forward<Handler>(handler));
+}
 struct Connection {
-    ws::stream<Tls> wire;
+    ws::stream<FrameTls> wire;
     asio::steady_timer heartbeat;
     WsWriteQueue writes;
     Clock::time_point last_rx{};

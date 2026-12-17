@@ -7,14 +7,14 @@ namespace dt {
 // The smaller single-order bucket is shared across single and batch sends
 // for each action. This is stricter than the separate 300-order bucket.
 class Tokens {
-    std::array<Clock::time_point,safety::single> due_{};
+    std::array<Clock::time_point,execution::token_capacity> due_{};
     unsigned head_{};
 public:
     bool take(unsigned n,Clock::time_point t) noexcept {
-        if (!n || n>due_.size() || due_[(head_+n-1)%due_.size()]>t) return false;
+        if (!n || n>execution::tokens || due_[(head_+n-1)%execution::tokens]>t) return false;
         while (n--) {
-            due_[head_]=t+safety::period;
-            head_=(head_+1)%due_.size();
+            due_[head_]=t+execution::refill;
+            head_=(head_+1)%execution::tokens;
         }
         return true;
     }
@@ -25,6 +25,7 @@ struct Queued {
     Clock::time_point queued{};
     unsigned position{};
     std::int64_t expires{};
+    Clock::time_point denied{};
 };
 // Single owner. Keep completed and interrupted sends across reconnects.
 // One placement and at most one cancel on each of two private generations.
@@ -34,13 +35,16 @@ struct WriteTrace {
         Action action{};
         unsigned position{};
         Clock::time_point queued{},initiated{},completed{};
+        std::int64_t token_ns{};
     };
-    std::array<Sample,3*safety::pool> rows{};
+    std::array<Sample,3*execution::pool> rows{};
     unsigned size{},first{},dropped{};
     void boundary() noexcept {first=size;}
     void append(const Queued& q) noexcept {
         if (size==rows.size()) {++dropped;return;}
-        rows[size++]={q.order.id,q.action,q.position,q.queued};
+        auto wait=q.denied==Clock::time_point{} ? 0 :
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-q.denied).count();
+        rows[size++]={q.order.id,q.action,q.position,q.queued,{},{},wait};
     }
     void initiated(Clock::time_point t) noexcept {
         for (auto i=first;i<size;++i) rows[i].initiated=t;
@@ -61,7 +65,7 @@ public:
     bool push(Action action,const Order& o,Clock::time_point t,std::int64_t expires) noexcept {
         if (full()) return false;
         unsigned pos=count_;
-        if (action==Action::cancel) {
+        if (execution::priority && action==Action::cancel) {
             while (pos && items_[pos-1].action==Action::place && items_[pos-1].order.id!=o.id) {
                 items_[pos]=items_[pos-1];
                 --pos;
@@ -72,9 +76,13 @@ public:
         return true;
     }
     std::span<const Queued> next(unsigned max=safety::batch_size) const noexcept {
+        if (!execution::merge) max=1;
         unsigned n=0;
         while (n<std::min({count_,max,safety::batch_size}) && items_[n].action==items_[0].action) ++n;
         return {items_.data(),n};
+    }
+    void blocked(unsigned n,Clock::time_point t) noexcept {
+        for (unsigned i=0;i<n;++i) if (items_[i].denied==Clock::time_point{}) items_[i].denied=t;
     }
     void pop(unsigned n) noexcept {
         if (n<count_) std::move(items_.begin()+n,items_.begin()+count_,items_.begin());

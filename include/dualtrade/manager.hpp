@@ -52,6 +52,9 @@ public:
     const ManagedOrder& at(std::string_view id) const { auto it=entries_.find(id);
         if (it==entries_.end()) throw std::out_of_range("unknown client ID");
         return it->second->entry; }
+    void for_each_active(auto visit) const noexcept {
+        for (const auto* node:active_) visit(node->entry.order);
+    }
     std::size_t active_size() const noexcept { return active_.size(); }
     std::vector<Order> active() const;
     size_t size() const { return entries_.size(); }

@@ -8,11 +8,6 @@
 #include <thread>
 
 namespace dt::okstream {
-std::string subscribe(const Market& m,std::string channel) {
-    auto arg=R"({"op":"subscribe","args":[{"channel":")"+channel+R"(","instId":")"+m.symbol+'"';
-    if (channel=="orders") arg+=m.traits().perpetual ? R"(,"instType":"SWAP")" : R"(,"instType":"SPOT")";
-    return arg+"}]}";
-}
 
 Quotes::Quotes(Group& sockets,const Market& m,unsigned sources,unsigned retries,decltype(emit) handler,
                bool continuous):market(m),pair(sources),emit(std::move(handler)) {

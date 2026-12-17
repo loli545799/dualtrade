@@ -56,7 +56,7 @@ OkxWsPort::OkxWsPort(const Market& m,Rules r,PrivateSetup setup,okstream::Group&
     gateway_.sync_orders({});
     if (gateway_.orders().active_size()) throw ApiError("working orders before strategy");
     initial=PositionBook::snapshot(m,gateway_.account_snapshot());
-    gateway_.orders().reserve(pool,safety::working);
+    gateway_.orders().reserve(pool,execution::working);
     gate_.disconnect();
     refresh_at_=Clock::now()+2min;
     auto& ch=group.add("/ws/v5/private",okstream::subscribe(m,"orders"),{},setup.keys);
@@ -81,6 +81,9 @@ OkxWsPort::OkxWsPort(const Market& m,Rules r,PrivateSetup setup,okstream::Group&
     if (std::filesystem::exists("demo.journal") && !journal_.unresolved().empty())
         throw ApiError("unresolved journal IDs before strategy");
     ids_=journal_.reserve(pool);
+    lookup_.reserve(pool);
+    for (unsigned i=0;i<pool;++i)
+        if (!lookup_.emplace(ids_[i],i).second) throw ApiError("duplicate reservation");
 }
 OkxWsPort::~OkxWsPort() {
     router_.reset();
@@ -89,8 +92,8 @@ OkxWsPort::~OkxWsPort() {
     }
 }
 unsigned OkxWsPort::index(std::string_view id) const noexcept {
-    for (unsigned i=0;i<used_;++i) if (id==ids_[i]) return i;
-    return used_;
+    auto it=lookup_.find(id);
+    return it==lookup_.end() ? used_ : std::min(it->second,used_);
 }
 std::int64_t OkxWsPort::error(std::string_view id) const noexcept {
     auto i=index(id);
@@ -133,11 +136,10 @@ void OkxWsPort::service() {
     }
     if (!connected()) return;
     auto due=router_->next_deadline();
-    for (unsigned i=0;i<used_;++i) if (deadlines_[i]!=Time{}) {
-        auto entry=find(ids_[i]);
-        if (entry && terminal(entry->report.state)) deadlines_[i]={};
-        else due=std::min(due,deadlines_[i]);
-    }
+    gateway_.orders().for_each_active([&](const Order& order) {
+        auto i=index(order.id);
+        if (i<used_ && deadlines_[i]!=Time{}) due=std::min(due,deadlines_[i]);
+    });
     if (Clock::now()>=due)
         group_.fail(*channel_,std::make_exception_ptr(ApiError("order response timeout")));
 }

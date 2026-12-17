@@ -218,7 +218,7 @@ Block Gateway::check_admission(const Order& o,const Quote& q,Clock::time_point a
 
 void Gateway::register_place(const Order& order,Clock::time_point admitted) {
     orders_.submit(order);
-    next_order_ = admitted + safety::interval;
+    next_order_ = admitted + execution::interval;
 }
 
 Report Gateway::place(const Order& order, const Quote& quote) {

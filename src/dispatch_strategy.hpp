@@ -47,7 +47,7 @@ template<Strategy S> struct Dispatcher {
     DepthBook book;
     Quote quote{};
     PositionBook position{};
-    std::array<WorkingOrder,safety::working> working{};
+    std::array<WorkingOrder,execution::working> working{};
     unsigned active{};
     TradingStatus status;
     Intents intents;

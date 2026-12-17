@@ -40,8 +40,8 @@ struct ShadowStats {
     static unsigned bucket(Clock::duration idle) {
         return idle0+(idle>=100us)+(idle>=1ms)+(idle>=10ms)+(idle>=100ms);
     }
-    // Project wall time back to frame completion without a wall clock read
-    // between t0 and the end of encoding. Exchange timestamps are in ms.
+    // Read the wall clock after the timed segments and project it back to
+    // frame completion. Exchange timestamps are in ms.
     static std::int64_t delta(Clock::time_point read,std::int64_t ms) {
         auto wall=duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
         auto local=wall-ns(Clock::now()-read);

@@ -11,7 +11,7 @@ for arg in "$@"; do
 done
 cd "$(dirname "$0")/.."
 if [[ ! -x build/dualtrade ]]; then
-    printf 'Build first with scripts/verify.sh\n' >&2
+    printf 'Build first: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build\n' >&2
     exit 1
 fi
 prompt() {

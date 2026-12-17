@@ -219,6 +219,20 @@ void affinity_test() {
 }
 
 void budget() {
+    {
+        ProcessRisk shared;
+        RiskLane lane(shared);
+        auto now=Clock::time_point{}+1s;
+        for (unsigned i=1;i<=8;++i) CHECK(lane.admit(2,2*unit,now+i*1s,i));
+        CHECK(!lane.admit(2,unit,now+10s,9));
+        for (unsigned i=8;i>1;--i) lane.settle(2,unit,State::canceled,i);
+        CHECK(shared.charged()==9*unit);
+        RiskReport report;
+        while (lane.consume(report)) {}
+        CHECK(lane.flush() && !lane.admit(2,unit,now+12s,1));
+        lane.settle(2,0,State::rejected,1);
+        CHECK(shared.charged()==7*unit);
+    }
     CHECK(gross(1,1,1)==1 && gross(100*unit,2*unit,unit/100)==2*unit);
     ProcessRisk risk;
     RiskLane a(risk),b(risk);

@@ -40,12 +40,13 @@ public:
 class RiskLane {
     ProcessRisk& process_;
     SpscRing<RiskReport,8> queue_;
-    PendingBatch<RiskReport,max_symbols> pending_;
-    std::array<Fixed,max_symbols> open_{};
+    struct Hold {std::uint64_t id{}; Fixed amount{};};
+    PendingBatch<RiskReport,max_symbols*safety::working> pending_;
+    std::array<std::array<Hold,safety::working>,max_symbols> open_{};
 public:
     explicit RiskLane(ProcessRisk& risk):process_(risk){}
-    bool admit(unsigned symbol,Fixed amount,Clock::time_point now);
-    void settle(unsigned symbol,Fixed retained,State terminal_state);
+    bool admit(unsigned symbol,Fixed amount,Clock::time_point now,std::uint64_t id=0);
+    void settle(unsigned symbol,Fixed retained,State terminal_state,std::uint64_t id=0);
     bool flush();
     bool consume(RiskReport& r) {return queue_.try_pop(r);}
 };
@@ -107,7 +108,7 @@ public:
     bool closed() const {return closed_;}
     bool quote(WsOrders&,const Quote&);
     void reconcile(WsOrders&);
-    std::optional<CloseOrder> stop(std::exception_ptr reason={});
+    std::optional<CloseOrder> stop(std::exception_ptr reason={},bool retry_limit=false);
     void complete_close(Report);
 };
 } // namespace dt

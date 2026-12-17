@@ -147,6 +147,23 @@ void close_at(Case mode) {
 }
 
 int main(){
+    {
+        std::array<CloseOrder,3> plans{};
+        auto now=Clock::time_point{};
+        unsigned attempts=0,closed=0;
+        SessionClose::drain(plans,true,[&](const CloseOrder& plan) {
+            if (++attempts==1 || attempts==4) throw Throttled("retry");
+            CHECK(attempts==3 || plan.check_first);
+            return SessionClose::Result{{State::canceled,0},{}};
+        },[&](auto d){now+=d;},[&]{return now;},[&](auto&,auto result){
+            closed+=terminal(result.report.state);
+        });
+        CHECK(closed==3 && attempts==5 && now==Clock::time_point{}+std::chrono::seconds(6));
+        unsigned unresolved=0;
+        SessionClose::drain(plans,true,[&](auto&) -> SessionClose::Result {throw Throttled("stop");},
+            [&](auto d){now+=d;},[&]{return now;},[&](auto&,auto r){unresolved+=!terminal(r.report.state);});
+        CHECK(unresolved==3 && now<=Clock::time_point{}+std::chrono::seconds(16));
+    }
     struct Limited : Transport {
         int calls{};
         Reply send(const Request&) override {

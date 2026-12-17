@@ -64,10 +64,10 @@ struct Instrument {
         cycle=std::make_unique<DemoCycle>(*gateway,risk,index,ClientId(id));
         rest_limited=std::make_shared<bool>(false);
         cleanup.attach(sockets,*cycle,*background,[m=market,k=*keys,limited=rest_limited](const CloseOrder& plan) {
-            if (*limited) throw Throttled("cleanup suppressed after REST throttling");
+            if (std::exchange(*limited,false)) throw Throttled("cleanup delayed after REST throttling");
             Https connection(m);
             return SessionClose::run(plan,{m,connection},k);
-        });
+        },true);
         hooks.quote=[this](WsOrders& ws,const Quote& q){if (cycle->quote(ws,q)) arm();};
         channel=&sockets.add("/ws/v5/private",subscribe(market,"orders"),[this](auto msg,auto){
             bool ready=router->ready();

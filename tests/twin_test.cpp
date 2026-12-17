@@ -113,6 +113,18 @@ int main(){
     CHECK((received==std::vector<std::uint64_t>{4,9,12,17}));
     CHECK(update(0,18,22)==Merge::more);
     CHECK(update(1,18,22)==Merge::gap);
+    Twin<Quote> epoch(2);
+    unsigned accepted=0;
+    auto push=[&](unsigned src,unsigned seq,int ts) {
+        Quote q{};
+        q.exchange_ms=ts;
+        epoch.accept(src,seq,{},false,Clock::now(),q,[&](auto&,auto){++accepted;return true;});
+    };
+    push(0,100,100);
+    push(1,1,101); push(0,1,101); push(1,2,102);
+    CHECK(!epoch.epochs() && accepted==1);
+    push(0,3,103); push(1,101,100); push(0,4,104);
+    CHECK(epoch.epochs()==1 && accepted==3);
     Twin<Quote> fast(2);
     Count hot;
     count(hot,[&]{

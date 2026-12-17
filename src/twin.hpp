@@ -53,6 +53,8 @@ template<class T,unsigned Window=64> class Twin {
     bool online_[2]{};
     std::uint64_t high_[2]{};
     std::optional<std::uint64_t> last_;
+    std::int64_t exchange_ms_{},candidate_ms_{},epoch_ms_{};
+    unsigned regressions_{},epochs_{};
     bool passed(std::uint64_t seq) const {
         for (unsigned i=0;i<sources_;++i) if (online_[i] && high_[i]<seq) return false;
         return true;
@@ -81,10 +83,12 @@ public:
         online_[1]=sources==2;
     }
     std::uint64_t buffered() const {return buffered_;}
+    unsigned epochs() const noexcept {return epochs_;}
     unsigned sources() const {return sources_;}
     bool online(unsigned i) const {return i<sources_ && online_[i];}
     void reset() {
         last_.reset();
+        exchange_ms_=candidate_ms_=epoch_ms_=regressions_=0;
         count_=0;
         high_[0]=high_[1]=0;
     }
@@ -102,7 +106,20 @@ public:
         online_[i]=true;
         if (sources_==2 && !snapshot && seq!=prev) stats.record(i,seq,read);
         if constexpr (snapshot_feed) {
-            if (last_ && seq<=*last_) return Merge::more;
+            // Count distinct, advancing timestamps, not duplicate copies.
+            // After a reset a late high sequence from the old epoch is stale.
+            if (epoch_ms_ && value.exchange_ms<epoch_ms_) return Merge::more;
+            if (last_ && seq<=*last_) {
+                if (seq==*last_ || value.exchange_ms<=std::max(exchange_ms_,candidate_ms_)) return Merge::more;
+                candidate_ms_=value.exchange_ms;
+                if (++regressions_<3) return Merge::more;
+                reset();
+                epoch_ms_=value.exchange_ms;
+                ++epochs_;
+            }
+            regressions_=0;
+            candidate_ms_=0;
+            exchange_ms_=std::max(exchange_ms_,value.exchange_ms);
             last_=seq;
             return emit(value,read) ? Merge::more : Merge::stop;
         }

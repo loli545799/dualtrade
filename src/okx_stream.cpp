@@ -22,9 +22,12 @@ Quotes::Quotes(Group& sockets,const Market& m,unsigned sources,unsigned retries,
             auto status=try_quote(market,message,quote);
             if (status==WireStatus::control) return Flow::more;
             if (status!=WireStatus::ok) return Flow::malformed;
+            auto epochs=pair.epochs();
             // Only cache an accepted BBO, never a late duplicate. Copy the
             // frame after the live callback and before Beast reuses it.
             return flow(pair.accept(i,quote.sequence,{},false,t0,quote,[&](const Quote& q,auto t){
+                if (pair.epochs()!=epochs)
+                    std::osyncstream(std::cerr)<<market.symbol<<" BBO resync epoch="<<pair.epochs()<<'\n';
                 auto more=emit(q,t);
                 if (warmer) warmer->remember(message);
                 return more;

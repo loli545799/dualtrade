@@ -34,19 +34,28 @@ bool RiskLane::flush() {
     while (pending_.size() && pending_.flush(queue_)) {}
     return !pending_.size();
 }
-bool RiskLane::admit(unsigned symbol,Fixed amount,Clock::time_point now) {
-    if (open_.at(symbol) || !flush() || !queue_.writable() || !process_.take(amount,now)) return false;
-    open_[symbol]=amount;
+bool RiskLane::admit(unsigned symbol,Fixed amount,Clock::time_point now,std::uint64_t id) {
+    if (symbol>=max_symbols) return false;
+    Hold* free=nullptr;
+    for (auto& slot:open_[symbol]) {
+        if (!slot.amount) free=&slot;
+        else if (slot.id==id) return false;
+    }
+    if (!free || !flush() || !queue_.writable() || !process_.take(amount,now)) return false;
+    *free={id,amount};
     // Only this producer can consume the free slot just observed.
     if (!queue_.try_push({symbol,amount,State::unknown})) std::terminate();
     return true;
 }
-void RiskLane::settle(unsigned symbol,Fixed retained,State state) {
-    auto& held=open_.at(symbol);
+void RiskLane::settle(unsigned symbol,Fixed retained,State state,std::uint64_t id) {
+    auto& slots=open_.at(symbol);
+    auto slot=std::find_if(slots.begin(),slots.end(),[&](auto h){return h.amount && h.id==id;});
+    if (slot==slots.end()) throw ApiError("unknown reservation");
+    auto& held=slot->amount;
     if (!held || retained<0 || retained>held || !terminal(state)) throw ApiError("invalid settlement");
     RiskReport report{symbol,retained-held,state};
     if (!flush() || !queue_.try_push(report)) {
-        // At most one outstanding reservation per symbol and no new ones
+        // Capacity covers all outstanding orders. No new admissions
         // until the entire prefix is published.
         if (!pending_.stage(report)) std::terminate();
     }
@@ -209,7 +218,7 @@ bool cancel_uncertain(std::exception_ptr error) noexcept {
     catch (...) {return false;}
 }
 
-std::optional<CloseOrder> DemoCycle::stop(std::exception_ptr reason) {
+std::optional<CloseOrder> DemoCycle::stop(std::exception_ptr reason,bool retry_limit) {
     if (stopping_) return {};
     stopping_=true;
     if (!attempted_ || closed_) return {};
@@ -217,7 +226,7 @@ std::optional<CloseOrder> DemoCycle::stop(std::exception_ptr reason) {
     const auto* entry=gateway_.orders_.find(id_);
     if (!entry) return {};
     settle(*entry);
-    if (closed_ || throttled(reason)) return {};
+    if (closed_ || (!retry_limit && throttled(reason))) return {};
     return CloseOrder{entry->order,entry->report,canceled_on_!=0};
 }
 

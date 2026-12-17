@@ -11,3 +11,6 @@ demo.journal
 /build-stress.html
 __pycache__/
 *.dts
+*.dtr
+*.dtsend
+*.dtquote

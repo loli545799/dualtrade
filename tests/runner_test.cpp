@@ -1,6 +1,7 @@
 #include "dualtrade/runner.hpp"
 #include "ws_fixture.hpp"
 #include "affinity.hpp"
+#include "shadow.hpp"
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
 #include <barrier>
@@ -55,6 +56,63 @@ struct Exchange : Transport {
                 {"px",format(o.price)},{"sz",format(o.size)},{"state",state},{"accFillSz",format(qty)},{"uTime",ts}}}}});
     }
 };
+
+// Two independent feeds per symbol. Alternate the first source and force
+// only one lane through the DOM fallback to exercise thread-local state.
+void shadow_lanes() {
+    using S=profile::ShadowStats;
+    std::vector<Symbol> symbols;
+    for (auto name:{"BTC","ETH","SOL","XRP","DOGE","ADA","LINK","LTC"})
+        symbols.push_back({Market(Venue::okx_swap,name).public_feed()});
+    MultiOptions options;
+    options.workers=options.sources=2;
+    options.shadow=true;
+    std::vector<S> stats(symbols.size());
+    auto risk=run_workers(symbols,options,[&](unsigned lane,auto ids,RiskLane&){
+        auto rules=fixtures::filters(Venue::okx_swap);
+        rules.inst_id_code=7;
+        std::vector<std::unique_ptr<profile::ShadowPath>> paths;
+        for (auto id:ids)
+            paths.emplace_back(std::make_unique<profile::ShadowPath>(symbols[id].market,rules,2,stats[id]));
+        for (unsigned seq=1;seq<=32;++seq) {
+            for (unsigned i=0;i<ids.size();++i) {
+                auto& market=symbols[ids[i]].market;
+                auto& shadow=*paths[i];
+                auto quote=json::parse(fixtures::swap_frame);
+                quote.at("arg").as_object()["instId"]=market.symbol;
+                quote.at("data").at(0).as_object()["seqId"]=seq;
+                if (lane) quote.as_object()["extension"]=7;
+                auto frame=json::serialize(quote);
+                auto depth=quote;
+                auto& row=depth.at("data").at(0).as_object();
+                row["prevSeqId"]=seq==1 ? -1 : int(seq-1);
+                depth.as_object()["action"]=seq==1 ? "snapshot" : "update";
+                depth.at("arg").as_object()["channel"]="books";
+                auto book=json::serialize(depth);
+                for (auto source:{seq%2,1-seq%2}) {
+                    auto t=Clock::now();
+                    CHECK(shadow.quote(source,frame,t,t-1ms,true)==WireStatus::ok);
+                    CHECK(shadow.depth(source,book,Clock::now(),{},Clock::time_point::max())==WireStatus::ok);
+                }
+            }
+        }
+        for (unsigned i=0;i<ids.size();++i) {
+            auto& s=stats[ids[i]];
+            CHECK(s.bbo_rx==64 && s.book_rx==64 && s.gaps==0);
+            CHECK(s.dist[S::idle2].count()==32 && s.dist[S::depth_total].count()==32);
+#ifndef DT_DOM_ONLY
+            CHECK(s.bbo_fallbacks==64*lane && s.book_fallbacks==64*lane);
+#endif
+            CHECK(paths[i]->bbo.stats.wins[0]==16 && paths[i]->bbo.stats.wins[1]==16);
+        }
+    });
+    CHECK(!risk.reservations && !risk.closed && !risk.charged);
+    auto all=std::make_unique<S>();
+    for (auto& s:stats) all->merge(s);
+    CHECK(all->dist[S::total].count()==256 && all->dist[S::encoded].count()==256);
+    CHECK(all->dist[S::rows].count()==256 && all->dist[S::rows].maximum()==2);
+    CHECK(all->bbo_wall.count()==256 && all->book_wall.count()==256);
+}
 
 void fault(unsigned mode) {
     Exchange api(Market{Venue::okx_spot});
@@ -299,6 +357,7 @@ auto replay(unsigned n,unsigned seed) {
 }
 int main(){
     affinity_test();
+    shadow_lanes();
     budget();
     for (unsigned i=0;i<6;++i) fault(i);
     constexpr unsigned seed=0x4171;

@@ -57,3 +57,27 @@
 [影子模式](../src/shadow.cpp)为每个品种持有独立的规则、固定编号、编码缓冲和直方图。只读运行器没有交易网关、私有请求表或订单日志，不预占额度。深度和 BBO 共享线程的空闲时钟。结束后合并统计，测量期间不共享直方图写入。
 
 模拟交易仍使用独立的环形计时记录。`--busy-poll` 要求单核亲和性。`--warm-us` 只在执行线程空跑最近报价的解析、决策和编码。忙轮询仅用于 `ws-cycle`。`run` 的保温调用 const 策略生成器，使用独立编码器与占位号，无订单副作用。默认不开启。见[性能与边界](PERFORMANCE.md)。
+
+## 回环压测与正式程序的边界
+
+[构建定义](../stress/CMakeLists.txt)将连接上下文和执行额度分成两组头文件。正式目标只在 `include` 找到生产版本，连接沿用 `src/tls.hpp`，额度来自 [limits.hpp](../include/dualtrade/limits.hpp)。只在编译 `loopback` 和 `dualtrade_stress` 时把独立目录置于最前，重新编译依赖这些类型的所有翻译单元，不混合两组目标文件。正式程序没有地址、证书或限额覆盖开关。
+
+- `capture_public` 仅接收 `--live-data` 与新文件名，按 450 ms 间隔启动连接，使用正式的公开订阅保护。流量与模拟交易所完全分开。
+- `mock_exchange` 监听 `127.0.0.1` 的随机端口。每次实验由启动脚本生成一对临时证书和私钥，结束后清除。客户端只接受这个 IPv4 字面量，直接构造 TCP 端点，不调用解析器。HTTPS 和 WebSocket 都不加载系统根证书，只接受具有该 IP 标识且与指定自签叶证书相同的对端。
+- `dualtrade_stress` 没有正式 CLI 和读取账户凭据的入口。固定假身份登录，签名、行情解码、双路合并、策略引擎、写队列、OMS、额度和恢复流程复用正式代码。每次在新的私有目录预登记订单号，订单查找靠预建索引，定时巡检只访问活动单。压测策略只在这个目标注册。控制线程、REST 助手、直方图汇总使用 CPU 0，执行线程各自拥有一个事件循环和四个品种。
+- `run` 和压测客户端按执行线程各有四个预留的分钟直方图。执行线程只累积 t0→t2 样本，用发布序号交给后台线程计算和打印 `MINUTE worker=… minute=…`。退出时输出末尾非空窗口。消费者过慢时丢弃整窗并报告数量，执行线程不等待。报价明细另用每线程定长数组，写满只计丢失，实验结束后落盘。
+- WebSocket 的单写者在连接创建时预留 16 KiB 连续缓冲。多段写先合成一个前缀，避免 Beast 在首个较大批次到达时动态扩容。上一笔写的完成回调触发后才允许重用它。
+
+### 模拟协议的范围
+
+| HTTPS 路径 | 作用 |
+|---|---|
+| GET `/api/v5/public/time`、`/api/v5/public/instruments` | 校时、合约规则与定期刷新 |
+| GET `/api/v5/account/balance`、`/api/v5/account/config`、`/api/v5/account/positions` | 启动核对与净仓快照 |
+| GET `/api/v5/trade/orders-pending`、`/api/v5/trade/order` | 重连核对、终态确认 |
+| POST `/api/v5/trade/cancel-order` | 停机定向清理 |
+| GET `/probe`、`/start`、`/stop` | 本机证书测试、同步起跑和收尾 |
+
+WS 处理登录、订阅、`order`、`batch-orders`、`cancel-order`、`batch-cancel-orders` 和 `orders` 推送。真实协议中的[单笔下单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-place-order)、[单笔撤单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-cancel-order)各 60 笔/2 s，[批量下单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-place-multiple-orders)、[批量撤单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-cancel-multiple-orders)各 300 笔/2 s，每批最多 20 笔。批内只有一笔时按单笔计。模型按用户及品种区分下单和撤单，REST 与 WS 共用计数，挂单上限 500。子账户另有每 2 s 1,000 笔下单上限，撤单不计。产品和子账户超限分别返回 50011 和 50061。客户端沿用更保守的调度，两种批量大小共用单笔桶，回环实验另留 10 ms 到达抖动余量。
+
+模拟服务用于造负载。规则、余额和合约面值为合成数据，登录只检查假身份，不验证签名或模拟真实权限。挂单在后续成交价严格穿过时全成，IOC/FOK 用对侧最多五档的可成交量，成交按委托价入账，不消耗外部深度。未模拟排队、自成交保护、费率、真实结算或改单。整批额度不足时整批拒绝。重复推送、延后回执和推送、部分拒绝 51008、缺单查询 51603、缺单撤销 51400、非法请求 51000、终态后撤单重报终态都是本地约定，具体触发条件和返回组合未逐项核对。断线可以在接收完整消息前或完整读取后、处理前发生。对已发布但查无结果的订单保留未决状态。

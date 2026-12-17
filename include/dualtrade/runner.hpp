@@ -12,6 +12,8 @@ struct MultiOptions {
     unsigned workers=1, sources=1, ticks=20;
     bool pin=false;
     std::vector<int> cpus{}; // Explicit worker order implies pinning.
+    bool shadow=false, sample_frames=false;
+    unsigned seconds=0;
 };
 struct RiskReport {
     unsigned symbol;

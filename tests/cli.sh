@@ -84,5 +84,14 @@ for public in probe feed paper sweep multi; do
     denied '--live-data is public only' "$public" okx-swap BTC 1 --live-data --submit-demo
     denied '--live-data is public only' "$public" okx-spot BTC 1 --submit-demo --live-data
 done
+denied '--shadow requires public multi' multi okx-swap BTC 1 --shadow --submit-demo
+denied '--shadow requires public multi' multi okx-spot BTC 1 --submit-demo --shadow --live-data
+denied '--shadow requires public multi' ws-cycle okx-spot BTC --shadow --submit-demo
+denied '--shadow requires public multi' probe all --shadow
+denied 'unknown or duplicate' multi okx-swap BTC 1 --shadow --shadow
+denied 'unknown or duplicate' multi okx-swap BTC 1 10 --shadow --seconds 1
+denied 'unknown or duplicate' multi okx-swap BTC 1 --seconds 2
+denied 'count' multi okx-swap BTC 1 --seconds 0 --shadow
+denied 'missing --seconds' multi okx-spot BTC 1 --shadow --seconds
 denied 'duplicate --live-data' probe all --live-data --live-data
 denied '--live-data is public only' markets --live-data

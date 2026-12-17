@@ -154,6 +154,9 @@ WireStatus decode_book(const Market& m,std::string_view frame,BookPacket& result
         !wire::integer(wire::field(*row,"seqId"),result.next) || result.next<0 ||
         !wire::integer(wire::field(*row,"ts"),result.ts) || result.ts<=0 ||
         (result.snapshot ? result.prev!=-1 : result.prev<0)) return WireStatus::malformed;
+    std::int32_t checksum{};
+    result.checksum.reset();
+    if (wire::integer(wire::field(*row,"checksum"),checksum)) result.checksum=checksum;
     auto levels=[&](auto& dest,std::size_t& size,std::string_view key) {
         auto rows=wire::array(*row,key);
         if (!rows || rows->size()>dest.size()) return false;

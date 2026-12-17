@@ -276,7 +276,7 @@ int run_markets(std::string_view selector, const std::string& base, F task,bool 
 
 int main(int argc, char** argv) try {
     const std::string_view cmd = argc >= 2 ? argv[1] : "";
-    bool live=false,request_demo=false;
+    bool live=false,request_demo=false,shadow=false;
     int keep=2;
     for (int i=2;i<argc;++i) {
         std::string_view arg=argv[i];
@@ -285,9 +285,12 @@ int main(int argc, char** argv) try {
             live=true;
         } else {
             if (arg=="--submit-demo") request_demo=true;
+            if (arg=="--shadow") shadow=true;
             argv[keep++]=argv[i];
         }
     }
+    if (shadow && (request_demo || cmd!="multi"))
+        throw std::invalid_argument("--shadow requires public multi");
     if (live) {
         if (request_demo || (cmd!="probe" && cmd!="feed" && cmd!="paper" && cmd!="sweep" && cmd!="multi"))
             throw std::invalid_argument("--live-data is public only");
@@ -297,19 +300,27 @@ int main(int argc, char** argv) try {
     }
     if (cmd=="markets" && argc==2) { list_markets(); return 0; }
     if (cmd=="multi") {
-        if (argc<5) throw std::invalid_argument("multi MARKET BASE[,BASE...] WORKERS [COUNT] [--pin|--cpus LIST] [--dual|--dual-first] [--submit-demo]");
+        if (argc<5) throw std::invalid_argument("multi MARKET BASE[,BASE...] WORKERS [COUNT] [--pin|--cpus LIST] [--dual|--dual-first] [--shadow [--seconds N] | --submit-demo]");
         require_session(argv[2],"ws-cycle");
         MultiOptions options;
         options.workers=count_arg(argv[4]);
         bool submit=argv[argc-1]=="--submit-demo"sv;
         if (submit) --argc;
         int next=5;
+        bool counted=false;
         if (next<argc && !std::string_view(argv[next]).starts_with("--")) {
             if (submit) throw std::invalid_argument("tick count is public-only");
             options.ticks=count_arg(argv[next++]);
+            counted=true;
         }
         for (;next<argc;++next) {
-            if (argv[next]=="--pin"sv && !options.pin) options.pin=true;
+            if (argv[next]=="--shadow"sv && !options.shadow) options.shadow=true;
+            else if (argv[next]=="--seconds"sv && !options.seconds && shadow && !counted) {
+                if (++next>=argc) throw std::invalid_argument("missing --seconds value");
+                options.seconds=count_arg(argv[next]);
+            } else if (argv[next]=="--sample-frames"sv && shadow && live && !options.sample_frames)
+                options.sample_frames=true;
+            else if (argv[next]=="--pin"sv && !options.pin) options.pin=true;
             else if (!options.pin && (argv[next]=="--cpus"sv || std::string_view(argv[next]).starts_with("--cpus="))) {
                 std::string_view arg=argv[next];
                 if (arg=="--cpus") {
@@ -413,7 +424,7 @@ int main(int argc, char** argv) try {
     }
     std::cerr << "dualtrade markets\n"
         "optional --live-data for public probe/feed/paper/sweep/multi only\n"
-        "dualtrade multi MARKET BASE[:WEIGHT][,BASE...] WORKERS [COUNT] [--pin|--cpus LIST] [--dual|--dual-first] [--submit-demo]\n"
+        "dualtrade multi MARKET BASE[:WEIGHT][,BASE...] WORKERS [COUNT] [--pin|--cpus LIST] [--dual|--dual-first] [--shadow [--seconds N] | --submit-demo]\n"
         "dualtrade probe|paper [all|MARKET] [BASE] [COUNT]\n"
         "dualtrade feed|sweep MARKET [BASE] [DEPTH_COUNT]\n"
         "dualtrade watch MARKET [BASE] [SECONDS]\n"

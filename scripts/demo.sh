@@ -3,7 +3,7 @@
 set +x
 set -euo pipefail
 for arg in "$@"; do
-    if [[ $arg == --live-data ]]; then
+    if [[ $arg == --live-data || $arg == --shadow ]]; then
         # A public command must reach the CLI without loading any keys.
         cd "$(dirname "$0")/.."
         exec ./build/dualtrade "$@"

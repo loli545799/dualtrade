@@ -65,6 +65,7 @@ struct BookPacket {
     Clock::time_point received;
     std::array<Level,DepthBook::capacity*2> bids,asks;
     std::size_t nb,na;
+    std::optional<std::int32_t> checksum;
     BookUpdate view(const Market& m) const {
         return {m,snapshot,prev,next,ts,{bids.data(),nb},{asks.data(),na},received};
     }

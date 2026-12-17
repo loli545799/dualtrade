@@ -1,4 +1,6 @@
 #include "warm_path.hpp"
+#include "shadow.hpp"
+#include <random>
 #include "dualtrade/journal.hpp"
 #include "dualtrade/runner.hpp"
 #include "ws_fixture.hpp"
@@ -32,6 +34,28 @@ struct Sandbox {
         return std::string(std::istreambuf_iterator<char>(file),{});
     }
 };
+
+void verify_histogram() {
+    using H=profile::Histogram<true>;
+    std::vector<std::int64_t> numbers{INT64_MIN,INT64_MAX,-1,0,1,255,256,257,100000001};
+    std::mt19937_64 rng(4242);
+    for (unsigned i=0;i<100000;++i) numbers.push_back(std::int64_t(rng()>>(rng()%61))*(i%2 ? -1 : 1));
+    H left,right;
+    CHECK(!left.quantile(999) && !left.maximum());
+    for (unsigned i=0;i<numbers.size();++i) (i%2 ? left : right).add(numbers[i]);
+    left.merge(right);
+    std::sort(numbers.begin(),numbers.end());
+    CHECK(left.count()==numbers.size() && left.maximum()==numbers.back());
+    for (unsigned p=1;p<=1000;++p) {
+        auto exact=numbers[(numbers.size()*p-1)/1000];
+        auto approx=left.quantile(p);
+        auto diff=exact>=approx ? std::uint64_t(exact)-approx : std::uint64_t(approx)-exact;
+        CHECK(diff<H::width(exact));
+    }
+    using S=profile::ShadowStats;
+    CHECK(S::bucket(99us)==S::idle0 && S::bucket(100us)==S::idle1 &&
+          S::bucket(1ms)==S::idle2 && S::bucket(10ms)==S::idle3 && S::bucket(100ms)==S::idle4);
+}
 
 void exercise(Venue v,Sandbox& sandbox) {
     ws_fixture::Mock http(v);
@@ -75,6 +99,30 @@ void exercise(Venue v,Sandbox& sandbox) {
         }
     });
     CHECK(!hot.calls && warm.runs()==1001 && warm.skipped()==1);
+    using S=profile::ShadowStats;
+    auto stats=std::make_unique<S>();
+    profile::ShadowPath path(http.m,rules,2,*stats);
+    Count shadow;
+    // Keep all external state and one live request outstanding during the run.
+    std::string snapshot=R"({"arg":{"channel":"books","instId":")"+http.m.symbol+
+        R"("},"action":"snapshot","data":[{"bids":[["3","1","0","1"]],"asks":[["4","1","0","1"]],"seqId":2,"prevSeqId":-1,"ts":"3","checksum":0}]})";
+    CHECK(path.depth(0,snapshot,Clock::now(),{},Clock::time_point::max())==WireStatus::ok);
+    count(shadow,[&]{
+        for (unsigned i=0;i<1000;++i) {
+            path.bbo.reset();
+            auto now=Clock::now();
+            CHECK(path.quote(0,frame,now,now-100us,true)==WireStatus::ok);
+            CHECK(path.quote(1,frame,Clock::now(),now,true)==WireStatus::ok);
+            path.books.reset();
+            CHECK(path.depth(1,snapshot,Clock::now(),{},Clock::time_point::max())==WireStatus::ok);
+        }
+    });
+    CHECK(!shadow.calls && stats->dist[S::total].count()==1000 && stats->bbo_rx==2000);
+    CHECK(stats->dist[S::encoded].count()==1000 && stats->dist[S::idle1].count()==1000);
+    CHECK(stats->dist[S::rows].maximum()==2 && stats->dist[S::depth_total].count()==1001);
+    CHECK(stats->zero==1001 && stats->present==1001 && !stats->gaps);
+    std::cout<<"SHADOW "<<http.m.symbol<<" accepted=1000 duplicates=1000 snapshots=1000 allocations="
+             <<shadow.calls<<'\n';
     boost::asio::io_context io(1);
     bool stopped=false;
     boost::asio::steady_timer stop(io);
@@ -124,6 +172,7 @@ int main() {
         CHECK(rejected);
     }
     profile::pin(profile::select_cpus(original,1).front());
+    verify_histogram();
     Sandbox sandbox;
     exercise(Venue::okx_spot,sandbox);
     exercise(Venue::okx_swap,sandbox);

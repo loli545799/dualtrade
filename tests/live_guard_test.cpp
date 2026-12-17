@@ -17,6 +17,10 @@ void rejected(F fn,std::string_view reason="live data") {
 }
 
 int main() {
+    std::array demo_symbols{Symbol{Market(Venue::okx_swap)}};
+    MultiOptions options;
+    options.shadow=true;
+    rejected([&]{run_multi(demo_symbols,options,&fixtures::keys);},"--shadow requires public multi");
     for (auto v:venues) {
         Market demo(v);
         auto live=demo.public_feed();

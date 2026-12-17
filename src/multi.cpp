@@ -2,6 +2,7 @@
 #include "dualtrade/journal.hpp"
 #include "close_session.hpp"
 #include "affinity.hpp"
+#include "shadow.hpp"
 #include <boost/asio/thread_pool.hpp>
 #include <iostream>
 #include <filesystem>
@@ -174,6 +175,11 @@ struct Instrument {
 } // namespace
 
 void run_multi(std::span<const Symbol> symbols,const MultiOptions& opts,const Keys* demo) {
+    if (opts.shadow) {
+        if (demo) throw std::invalid_argument("--shadow requires public multi");
+        return profile::run_shadow(symbols,opts);
+    }
+    if (opts.seconds || opts.sample_frames) throw std::invalid_argument("expected shadow mode");
     if (demo) for (const auto& s:symbols)
         if (s.market.live_data()) throw std::invalid_argument("live data cannot submit orders");
     std::mutex journal_lock; // Startup/shutdown only. Journal uses nonblocking exclusive flock.

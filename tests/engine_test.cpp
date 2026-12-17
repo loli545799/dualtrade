@@ -48,7 +48,7 @@ int main() {
         CHECK(port.place(limit,q)==Block::none && port.find(limit.id)->report.state==State::live);
         CHECK(port.place(limit,q)==Block::invalid);
         auto cross=materialize({Side::sell,q.bid,unit,OrderType::ioc},port.key(3));
-        CHECK(port.place(cross,q)==Block::invalid && !port.find(cross.id));
+        CHECK(port.place(cross,q)==Block::risk && !port.find(cross.id));
         port.on_trade({1,1001,Side::sell,q.bid,2*unit,m.key()});
         CHECK(port.find(limit.id)->report.state==State::filled);
         engine.tick(t+3s);

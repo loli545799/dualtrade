@@ -27,18 +27,23 @@ void MatchingEngine::check_book(const DepthBook& book) const {
 
 Block MatchingEngine::try_place(const DepthBook& book,const Order& o,const Quote& q,Clock::time_point now) {
     if (!synchronized(book)) return Block::recovering;
-    if (q.received>now || q.received<now-safety::stale || book.top().received<now-safety::stale)
+    // Verified 2026-12-17, OKX v5 WS Order book channel (sequence ID):
+    // books sends empty sides after ~60 s without a change, with the same
+    // seqId and prevSeqId. Twin may discard it. Only the decision BBO ages.
+    if (q.received>now || q.received<now-safety::stale)
         return Block::stale;
     if (o.reduce_only || order_error(market_,o,rules_,q,now) || orders_.find(o.id)) return Block::invalid;
     if (orders_.size()>=safety::pool) return Block::capacity;
     if (orders_.active_size()>=safety::working) return Block::risk;
-    if (o.side==Side::buy ? !asks_.empty() && o.price>=asks_.begin()->first
-                         : !bids_.empty() && o.price<=bids_.begin()->first) return Block::invalid;
+    // Local simplification only. Venue self-trade prevention is not modeled.
+    bool self=o.side==Side::buy ? !asks_.empty() && o.price>=asks_.begin()->first
+                               : !bids_.empty() && o.price<=bids_.begin()->first;
+    if (self && o.type!=OrderType::post_only) return Block::risk;
     if (o.type==OrderType::post_only) {
         // Validate against the strategy BBO. The matching book can differ
         // on the other socket, in which case a passive order cannot rest.
         auto top=book.top();
-        if (o.side==Side::buy ? o.price>=top.ask : o.price<=top.bid) {
+        if (self || (o.side==Side::buy ? o.price>=top.ask : o.price<=top.bid)) {
             orders_.submit(o);
             orders_.apply(o,{State::canceled,0});
         } else rest(book,o,q.exchange_ms,nullptr);

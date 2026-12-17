@@ -4,7 +4,7 @@
 #include "dualtrade/runner.hpp"
 #include "ws_fixture.hpp"
 #include <thread>
-#include "strategy_snapshot.hpp"
+#include "strategy_market.hpp"
 #include <sstream>
 
 namespace dt::strategy {
@@ -433,19 +433,28 @@ void epochs() {
     auto& o=e.d.strategy;
     o.count=0;
     std::ostringstream output;
+    e.observing=true;
     for (auto channel:{Channel::bbo,Channel::books}) {
         Twin<Quote> stream(2);
+        const auto prior=output.str();
+        const auto n=o.count;
         for (auto id:{100,1,2,3,4}) {
             s.q.sequence=id;
             ++s.q.exchange_ms;
-            accept_snapshot(stream,channel,0,s.q,s.t,e,output,[](const Quote&,Time){return true;});
+            accept_snapshot(stream,channel,0,s.q,s.t,e,output,[&](const Quote& q,Time at) {
+                if (q.sequence==3) {
+                    CHECK(o.count==n+2 && output.str()==prior);
+                    CHECK(o.events[n].channel==channel && o.events[n].state==Health::resync);
+                    CHECK(o.events[n+1].channel==channel && o.events[n+1].state==Health::live);
+                    if (channel==Channel::bbo) e.quote(q,q.received,at,at);
+                    else e.callback(BookEvent::snapshot);
+                }
+                return true;
+            });
         }
-        CHECK(stream.epochs()==1);
+        CHECK(stream.epochs()==1 && output.str()!=prior);
     }
-    e.drain();
-    CHECK(o.count==2 && e.metrics.epochs==2);
-    CHECK(o.events[0].channel==Channel::bbo && o.events[1].channel==Channel::books);
-    CHECK(o.events[0].state==Health::resync && o.events[1].state==Health::resync);
+    CHECK(o.count==4 && e.metrics.epochs==2);
     for (auto channel:{"bbo","books5"})
         CHECK(output.str().find("EPOCH "+m.symbol+" channel="+channel+" ")!=std::string::npos);
 }
@@ -527,6 +536,38 @@ void reductions() {
     match.on_trade({3,17002,Side::sell,bid.price,1,m.key()});
     CHECK(match.fills().size()==1 && match.fills().front().size==1);
 }
+void paper_path(bool cross) {
+    auto m=Market(Venue::okx_spot).public_feed();
+    Rules r{unit,unit,unit,2*unit};
+    PaperPort port(m,r);
+    Scenario s(m,r,port);
+    profile::FrameWindow window{};
+    MarketFlow flow(s.e,window,2,false);
+    const auto read=cross ? s.t : s.t-5s;
+    for (unsigned lane:{0,1}) {
+        CHECK(flow.book(lane,R"({"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"bids":[["100","1","0","1"]],"asks":[["102","1","0","1"]],"ts":"100","seqId":100,"prevSeqId":-1}]})",read)==WireStatus::ok);
+        CHECK(flow.book(lane,R"({"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"bids":[],"asks":[],"ts":"101","seqId":100,"prevSeqId":100}]})",s.t)==WireStatus::ok);
+    }
+    CHECK(s.e.d.book.top().received==read);
+    s.e.observing=true;
+    CHECK(flow.quote(0,R"({"arg":{"channel":"bbo-tbt","instId":"BTC-USDT"},"data":[{"bids":[["100","1","0","1"]],"asks":[["101","1","0","1"]],"ts":"102","seqId":102}]})",Clock::now())==WireStatus::ok);
+    s.t=Clock::now();
+    auto& p=s.start();
+    CHECK(p.child && p.phase==Phase::working);
+    if (!cross) return;
+    auto& e=s.e;
+    auto next=s.t+200ms;
+    e.d.quote.bid=99*unit;
+    e.d.quote.ask=100*unit;
+    auto* other=e.parents.submit({2,Algorithm::twap,Side::sell,unit,100*unit,0,next,next+1s,1,1,false},e.d.quote,r,next);
+    CHECK(other);
+    e.tick(next);
+    CHECK(p.child && p.phase==Phase::working && other->phase==Phase::working && !other->child);
+    auto& w=e.d.strategy;
+    CHECK(w.n>=2 && w.exec[w.n-2].state==State::accepted && w.exec[w.n-1].state==State::canceled);
+    for (auto type:{OrderType::ioc,OrderType::limit,OrderType::fok})
+        CHECK(port.place(materialize({Side::sell,100*unit,unit,type},port.key(2)),e.d.quote)==Block::risk);
+}
 } // namespace
 
 int main(int argc,char** argv) try {
@@ -544,6 +585,7 @@ int main(int argc,char** argv) try {
     else if (test=="epochs") epochs();
     else if (test.starts_with("record_")) recording(test=="record_loss");
     else if (test=="reductions") reductions();
+    else if (test=="quiet_depth" || test=="self_cross") paper_path(test=="self_cross");
     else matching(test);
     std::cout<<"PASS "<<test<<'\n';
 } catch (const std::exception& e) {

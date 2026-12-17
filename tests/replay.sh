@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
-app=$1
+if [[ ${2:-} == tsan ]]; then
+    replay_binary=$1
+    launcher=$(dirname "$0")/tsan_start.py
+    replay_in_debugger() { python3 -B "$launcher" "$replay_binary" "$@" </dev/null; }
+    app=replay_in_debugger
+else
+    app=$1
+fi
 expected=''
 for workers in 0 1 2 3 4; do
     row=$("$app" "$workers" 12001 0)

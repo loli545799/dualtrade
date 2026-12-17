@@ -17,6 +17,7 @@ int main() {
     Count alloc;
     count(alloc,[&] {
         Parent single{request};
+        CHECK(single.plan(start-1ns,q,r).action==Plan::wait && single.phase==Phase::pending);
         single.placed(1,single.plan(start,q,r));
         Report first{State::partial,unit,10*unit,10*unit,unit,-1};
         first.fee_ccy="BTC";

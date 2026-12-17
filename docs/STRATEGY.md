@@ -46,8 +46,8 @@ struct AtBid {
 - 子单撤销请求在恢复期间保留。对账后仍有活动单，才按新的连接代次执行。端口受理或返回结果未知时消耗本连接代唯一的撤单机会。本地拒绝不消耗机会，下个 tick 重试。撤销已移出活动表的编号会收到本地 `cancel_reject`。成交事件优先使用成交时间，其他更新使用 OMS 收到的交易所更新时间。缺失时间为零。
 - `POSITION` 中的 `fees` 以 USDT 表示，`base_fees` 以现货基础币表示。`basis_known=0` 时无法确定全部期初成本。`CHILD` 与 `PARENT` 的 `fee_ccy` 指出累计费用的币种。母单遇到非零费用币种冲突时会停机，不混加。
 - 现货持仓风控使用当前净额减启动时的基础币余额。卖出原有币会产生负向敞口。永续使用含期初仓位的净额。沿本笔方向加上同方向挂单剩余量及本笔数量，按委托价和卖一价中较高者及合约乘数检查 250 USDT 上限。此差额仅用于准入，持仓均价、已实现盈亏与 `basis_known` 保持原口径。
-- 报价超过 2 s 即单独报告 `bbo stale`，即使交易状态正在恢复，默认也会在可发送时撤单。下单或撤单结果未知会报告 `orders gap`，恢复后报告 `orders live`。
-- `run` 的 BBO 与五档在连续三次序号回退且时间前进时报告 `Health::resync`，分别对应 `Channel::bbo` 和 `Channel::books`。日志格式为 `EPOCH BTC-USDT-SWAP channel=bbo epoch=1 seq=3 ts=...`，五档写 `channel=books5`。`multi`、`feed` 只计数，输出格式不变。
+- 报价超过 2 s 即单独报告 `bbo stale`，即使交易状态正在恢复，默认也会在可发送时撤单。下单或撤单结果未知会报告 `orders gap`，只有连接可以恢复且对账成功才报告 `orders live`。真实端口记录无法继续处理的异常后，下一次 `service()` 会重新抛出，执行线程中止。
+- `run` 的 BBO 与五档在连续三次序号回退且时间前进时报告 `Health::resync`，分别对应 `Channel::bbo` 和 `Channel::books`。日志格式为 `EPOCH BTC-USDT-SWAP channel=bbo epoch=1 seq=3 ts=...`，五档写 `channel=books5`。`resync`、`live` 按顺序先于新纪元首条数据回调，完成决策与派发后才打印日志。`multi` 会打印 `BBO resync epoch=N`，`feed` 没有 BBO 纪元处理。
 - `budget_ns` 默认 5000。超预算只计数，无法抢占阻塞的策略。时间直方图按回调类型隔离。不要把保温写成再次执行有状态的回调。
 - [sample](../strategies/sample.hpp) 使用买一价下方约 1% 的最小合规报价。[imbalance](../strategies/imbalance.hpp) 比较前 N 档总量与主动方向，`--param incremental=1` 打开净变动跟踪。档位进出前 N 档时，缺失一侧的数量按零计。默认全量重算。
 
@@ -100,6 +100,12 @@ AUDIT PASS parents=1 children=3 pending=0 positions=matched fills=matched
 ```
 
 `WRITE` 记录每笔已尝试写入的子单号、操作、插入等待队列时的位置、t2q→t2c 和 t2c→t3 纳秒数。位置从 1 开始，不含已经在写的消息。批量中的子单各自保留入队时间，共用发起与完成时间。缺失时刻输出 -1。中断后不要根据本地计时判断交易所是否接受订单。
+
+## 局限
+
+- `ExecEvent.code` 对本地拒绝只给出大类。`risk` 包含间隔、资金、持仓上限和停机，`stale` 包含报价过期、交易所时间窗与暂存过期。
+- 登记后因暂存过期或断线而在本地拒绝的子单仍占用母单的 64 个子单名额和会话的子单号池（最多 256 个）。反复发生会耗尽名额并使母单失败。
+- 纸面撮合要求决策 BBO 新鲜、深度已同步。深度在 5 s 内未变化仍可挂单。[OKX 增量簿](https://www.okx.com/docs-v5/en/#order-book-trading-market-data-ws-order-book-channel)约 60 s 无变化才发空档心跳，序号与前序号均等于最近序号，可能由合并器去重。自交仅做本地简化，post-only 受理后撤销，其他类型临时拒绝。交易所自成交保护语义未核实。
 
 ## OKX v5 字段和限额
 

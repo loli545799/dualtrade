@@ -3,6 +3,7 @@
 set -euo pipefail
 app=$(realpath "$1")
 guard=$(realpath "$2")
+runner=$(realpath "$(dirname "$0")/tsan_start.py")
 sandbox=$(mktemp -d)
 trap 'rmdir "$sandbox"' EXIT
 cd "$sandbox"
@@ -38,6 +39,8 @@ if [[ ${3:-} == demo-conflicts ]]; then
     exit 0
 fi
 actual_conflict --shadow --paper
+launch=(env -i)
+if [[ ${3:-} == tsan ]]; then launch+=(/usr/bin/python3 -B "$runner"); fi
 help=$(env -i "$app" 2>&1 || test "$?" = 2)
 grep -Fq 'dualtrade run MARKET' <<<"$help"
 grep -Fq 'dualtrade replay-strategy FILE' <<<"$help"
@@ -49,7 +52,7 @@ markets=$(env -i "$app" markets)
 denied() {
     local expected=$1 output
     shift
-    if output=$(printf '%s\n' "$@" | env -i "$guard" 2>&1); then
+    if output=$(printf '%s\n' "$@" | "${launch[@]}" "$guard" 2>&1); then
         printf 'unexpected success for %s\n' "$*" >&2
         exit 1
     fi

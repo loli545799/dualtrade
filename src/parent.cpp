@@ -67,9 +67,10 @@ Plan Parent::plan(Time now,const Quote& q,const Rules& rules,bool ready) noexcep
     if (now>=request.end) stop(Reason::expired);
     if (phase==Phase::canceling) return {Plan::cancel};
     if (phase==Phase::done) return {};
+    if (now<request.start) return {};
     if (!ready) {phase=Phase::paused; return {};}
     if (reason!=Reason::budget) phase=Phase::working;
-    if (now<request.start || now<retry) return {};
+    if (now<retry) return {};
     if (!child && children>=safety::children) {stop(Reason::failed); return {};}
     auto next=request.algo==Algorithm::twap ? Twap::next(*this,now,q,rules) : Iceberg::next(*this,now,q,rules);
     if (next.action!=Plan::place) return next;

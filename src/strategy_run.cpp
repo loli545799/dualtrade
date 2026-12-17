@@ -1,6 +1,6 @@
 #include "strategy_run.hpp"
 #include "strategy_engine.hpp"
-#include "strategy_snapshot.hpp"
+#include "strategy_market.hpp"
 #include "paper_port.hpp"
 #include "strategy_private.hpp"
 #include "affinity.hpp"
@@ -56,13 +56,7 @@ template<Strategy S,class Port> struct Feed {
     net::Group sockets;
     Port port;
     Engine<S,Port> engine;
-    Twin<Quote> bbo,five;
-    bool shallow;
-    std::optional<SignalWarmup> warmer;
-    Twin<BookPacket,16> books;
-    Twin<Trade> prints;
-    BookPacket packet{};
-    std::array<TradeTape,2> tape;
+    MarketFlow<S,Port> flow;
     std::array<bool,6> seen{};
     static constexpr bool demo=std::same_as<Port,OkxWsPort>;
     static Port make_port(const Market& m,Rules r,const Options& o,PrivateSetup setup,net::Group& group) {
@@ -75,11 +69,9 @@ template<Strategy S,class Port> struct Feed {
     Feed(net::Context& ctx,const Market& m,Rules r,const Options& o,Session& shared,
          profile::FrameWindow& prior,Metrics& stats,PrivateSetup setup)
         :market(m),session(shared),window(prior),sockets(ctx,m),port(make_port(m,r,o,setup,sockets)),
-         engine(m,r,o.params,port,stats,shared.kill),bbo(o.lanes.sources),five(o.lanes.sources),
-         shallow(depth && !Port::paper && o.params.levels<=5 && !o.full_depth),
-         books(depth ? o.lanes.sources : 1),prints(trades ? o.lanes.sources : 1),
-         tape{TradeTape(m),TradeTape(m)} {
-        if (o.warm_us) warmer.emplace(m,r);
+         engine(m,r,o.params,port,stats,shared.kill),
+         flow(engine,prior,o.lanes.sources,depth && !Port::paper && o.params.levels<=5 && !o.full_depth) {
+        if (o.warm_us) flow.warmer.emplace(m,r);
         if constexpr (demo) {
             port.attach(engine);
             engine.initialize_position(port.initial);
@@ -87,14 +79,14 @@ template<Strategy S,class Port> struct Feed {
         }
         for (unsigned i=0;i<o.lanes.sources;++i) {
             add(i,0,m.ws_path(),m.subscription());
-            if constexpr (depth) add(i,1,m.ws_path(),net::subscribe(m,shallow ? "books5" : "books"));
+            if constexpr (depth) add(i,1,m.ws_path(),net::subscribe(m,flow.shallow ? "books5" : "books"));
             if constexpr (trades) add(i,2,"/ws/v5/business",net::subscribe(m,"trades-all"));
         }
         sockets.after_stop=[this](auto error){if (error) session.abort=true;};
     }
     void add(unsigned i,unsigned kind,std::string path,std::string sub) {
         sockets.add(path,sub,[this,i,kind](auto msg,Time t0) {
-            auto status=kind==0 ? quote(i,msg,t0) : kind==1 ? book(i,msg,t0) : trade(i,msg,t0);
+            auto status=kind==0 ? flow.quote(i,msg,t0) : kind==1 ? flow.book(i,msg,t0) : flow.trade(i,msg,t0);
             auto done=Clock::now();
             if (status==WireStatus::ok) {
                 auto& flag=seen[i*3+kind];
@@ -112,76 +104,6 @@ template<Strategy S,class Port> struct Feed {
             }
             return Flow::more;
         });
-    }
-    WireStatus quote(unsigned i,std::string_view msg,Time t0) {
-        Quote q;
-        auto result=try_quote(market,msg,q);
-        if (result!=WireStatus::ok) return result;
-        accept_snapshot(bbo,Channel::bbo,i,q,t0,engine,std::cerr,[&](const Quote& value,Time read) {
-            if (engine.observing) {
-                engine.metrics.contention.quote(window,read);
-                engine.quote(value,value.received,read,window.end);
-                if (warmer) warmer->remember(msg);
-            } else engine.d.quote=value;
-            return true;
-        });
-        return result;
-    }
-    WireStatus book(unsigned i,std::string_view msg,Time t0) {
-        auto result=shallow ? scan::five(market,msg,packet,t0) : decode_book(market,msg,packet,t0);
-        if (result!=WireStatus::ok) return result;
-        auto consume=[&](const BookPacket& p,Time read) {
-                engine.tape.levels(p.view(market));
-                auto event=engine.d.book.try_levels(p.view(market));
-                if (event==BookEvent::gap || event==BookEvent::malformed) return false;
-                if (event==BookEvent::heartbeat) return true;
-                if constexpr (Port::paper) port.on_book(engine.d.book,event);
-                if (engine.observing) {
-                    engine.now=Clock::now();
-                    if (event==BookEvent::snapshot && !shallow) {
-                        engine.defer(FeedStatus{Channel::books,Health::resync,engine.now});
-                        engine.defer(FeedStatus{Channel::books,Health::live,engine.now});
-                        engine.drain();
-                    }
-                    engine.callback(event,p.na+p.nb);
-                    engine.drain();
-                    auto& stats=engine.metrics.contention;
-                    stats.depth.add(nanos(Clock::now()-read));
-                    stats.bytes.add(msg.size());
-                }
-                return true;
-        };
-        Merge merged;
-        if (shallow) {
-            Quote stamp{};
-            stamp.exchange_ms=packet.ts;
-            stamp.sequence=packet.next;
-            stamp.received=t0;
-            merged=accept_snapshot(five,Channel::books,i,stamp,t0,engine,std::cerr,[&](const Quote&,Time read){
-                return consume(packet,read);
-            });
-        } else merged=books.accept(i,packet.next,packet.snapshot ? std::nullopt :
-            std::optional<std::uint64_t>(packet.prev),packet.snapshot,t0,packet,consume);
-        return merged==Merge::more ? result : WireStatus::gap;
-    }
-    WireStatus trade(unsigned i,std::string_view msg,Time) {
-        std::span<const Trade> batch;
-        auto status=tape[i].try_apply(msg,batch);
-        if (status!=WireStatus::ok) return status;
-        for (const auto& t:batch) {
-            auto result=prints.accept(i,t.id,{},false,Clock::now(),t,[&](const Trade& row,Time) {
-                if (engine.observing) {
-                    engine.now=Clock::now();
-                    if constexpr (Port::paper) port.on_trade(row);
-                    engine.collect();
-                    engine.callback(row);
-                    engine.drain();
-                }
-                return true;
-            });
-            if (result!=Merge::more) return WireStatus::gap;
-        }
-        return status;
     }
 };
 
@@ -285,7 +207,7 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                 ctx.io.run_until(std::min({stop,warm_at,now+10ms}));
                 if (Clock::now()>=warm_at) {
                     for (auto& f:feeds) {
-                        if (f->warmer && f->warmer->run(std::as_const(f->engine.d.strategy)))
+                        if (f->flow.warmer && f->flow.warmer->run(std::as_const(f->engine.d.strategy)))
                             ++f->engine.metrics.warm;
                     }
                     warm_at+=period;
@@ -328,7 +250,7 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                            <<" base_fees="<<signed_format(e.d.position.base_fees)
                            <<" basis_known="<<e.d.position.basis_known<<" active="<<e.d.active<<'\n';
                     }
-                    out<<"CHANNEL "<<f->market.symbol<<" depth="<<(F::depth ? (f->shallow ? "books5":"books"):"off")
+                    out<<"CHANNEL "<<f->market.symbol<<" depth="<<(F::depth ? (f->flow.shallow ? "books5":"books"):"off")
                        <<" trades="<<F::trades<<" levels="<<o.params.levels<<'\n';
                     e.metrics.print(out,f->market.symbol);
                     if constexpr (F::demo) f->port.compare(e.d.position,out);

@@ -3,11 +3,14 @@
 set -euo pipefail
 binary=${1:?dualtrade executable}
 out=${2:?new output directory}
+series=${3:-core}
 mkdir "$out"
+sha256sum "$binary" >"$out/binary.sha256"
 run() {
     local label=$1
     shift
     local log="$out/$label.log"
+    sha256sum -c "$out/binary.sha256"
     printf 'Starting %s\n' "$label"
     {
         date -u
@@ -17,14 +20,21 @@ run() {
     } >"$log" 2>&1
     grep -q '^BLOCK ALL ' "$log"
 }
-for round in {1..3}; do run "base$round" --full-depth; done
 for round in {1..3}; do
-    run "five$round"
-    run "warm$round" --warm-us 1000
-    run "full$round" --param levels=400
-    run "delta$round" --param levels=400 --param incremental=1
+    case $series in
+        core)
+            run "base$round" --full-depth
+            run "five$round"
+            run "warm$round" --warm-us 1000
+            ;;
+        reference)
+            run "five$round"
+            run "warm$round" --warm-us 1000
+            run "full$round" --param levels=400
+            run "delta$round" --param levels=400 --param incremental=1
+            ;;
+        profile) run "pgo$round" --warm-us 1000 ;;
+        *) echo 'expected core, reference or profile' >&2; exit 2 ;;
+    esac
 done
-if [[ -n "${3:-}" ]]; then
-    binary=$3
-    for round in {1..3}; do run "pgo$round" --warm-us 1000; done
-fi
+sha256sum -c "$out/binary.sha256"

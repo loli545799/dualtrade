@@ -34,19 +34,9 @@ public:
         match_.on_trade(t);
     }
     Block place(const Order& order,const Quote& q) noexcept {
-        if (!book_ || !book_->ready() || order_error(market_,order,rules_,book_->top(),Clock::now()))
-            return Block::invalid;
-        // Do not match against our own resting liquidity.
-        for (unsigned i=0;i<keys_.size();++i) {
-            auto* other=find(keys_[i]);
-            if (!other || terminal(other->report.state) || order.side==other->order.side) continue;
-            if (order.side==Side::buy ? order.price>=other->order.price : order.price<=other->order.price)
-                return Block::invalid;
-        }
         match_.clear_fills();
-        if (order.type==OrderType::post_only) match_.post(*book_,order,q.exchange_ms);
-        else match_.ioc(*book_,order);
-        return Block::none;
+        return book_ && match_.try_place(*book_,order,q.exchange_ms,Clock::now()) ?
+            Block::none : Block::invalid;
     }
     Block cancel(const Order& o) noexcept {
         auto entry=find(o.id);

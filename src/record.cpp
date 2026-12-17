@@ -87,7 +87,10 @@ template<class S> struct Playback {
         std::array<Level,800> bid,ask;
         for (unsigned i=0;i<h.bids;++i) bid[i]=file.expect<Level>(Tag::bid,row.symbol);
         for (unsigned i=0;i<h.asks;++i) ask[i]=file.expect<Level>(Tag::ask,row.symbol);
-        d.book.apply_levels({market,h.snapshot,h.previous,h.next,h.ts,{bid.data(),h.bids},{ask.data(),h.asks},h.read});
+        auto update=BookUpdate{market,h.snapshot,h.previous,h.next,h.ts,{bid.data(),h.bids},{ask.data(),h.asks},h.read};
+        auto result=d.book.try_levels_at(update,row.at);
+        if (result==BookEvent::gap || result==BookEvent::malformed)
+            throw ApiError("invalid recorded depth sequence");
     }
     void dispatch(Reader& file,const Record& row) {
         auto v=row.get<View>();

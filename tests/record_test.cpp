@@ -25,11 +25,14 @@ int main() {
     auto t=q.received;
     Level bid{q.bid,unit*4,1},ask{q.ask,unit,1};
     BookUpdate update{m,true,-1,1,1000,{&bid,1},{&ask,1},t};
+    // The next boot may have a much smaller monotonic clock value.
+    update.received=t+std::chrono::hours(24);
+    if (engine.d.book.try_levels(update)!=BookEvent::malformed) return 3;
     Count alloc;
     count(alloc,[&] {
         engine.now=t;
         engine.tape.levels(update);
-        engine.callback(engine.d.book.apply_levels(update),2);
+        engine.callback(engine.d.book.try_levels_at(update,update.received),2);
         engine.callback(Trade{1,1001,Side::buy,q.bid,unit,m.key()});
         for (unsigned i=0;i<100;++i) {
             q.sequence=i+1;

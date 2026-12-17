@@ -54,6 +54,8 @@ public:
     void reset();
     BookEvent try_apply(std::string_view frame);
     BookEvent try_levels(const BookUpdate&);
+    // Replaying on a different boot must use the recording's monotonic epoch.
+    BookEvent try_levels_at(const BookUpdate&, Clock::time_point now);
     BookEvent apply(std::string_view frame);
     BookEvent apply_levels(const BookUpdate&);
     std::uint64_t revision() const noexcept { return revision_; }

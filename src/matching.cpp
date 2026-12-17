@@ -17,10 +17,24 @@ MatchingEngine::MatchingEngine(Market market, Rules rules, Fees fees)
            fees.taker_bps >= 0 && fees.taker_bps <= 10000, "invalid fee rate");
 }
 
+bool MatchingEngine::synchronized(const DepthBook& book) const noexcept {
+    return book.ready() && source_==&book && revision_==book.revision() &&
+           market_.same_instrument(book.market()) && book.sequence()==sequence_;
+}
 void MatchingEngine::check_book(const DepthBook& book) const {
-    ensure(book.ready() && source_ == &book && revision_ == book.revision() &&
-           market_.same_instrument(book.market()) && book.sequence() == sequence_,
-           "unsynchronized paper book");
+    ensure(synchronized(book),"unsynchronized paper book");
+}
+
+bool MatchingEngine::try_place(const DepthBook& book,const Order& o,std::int64_t placed_ms,Clock::time_point now) {
+    // The owner checks freshness once. A second clock read between validation
+    // and matching could turn a normal stale rejection into an exception.
+    if (!synchronized(book) || o.reduce_only || order_error(market_,o,rules_,book.top(),now) ||
+        orders_.find(o.id) || orders_.active_size()>=safety::working || orders_.size()>=safety::pool ||
+        (o.side==Side::buy ? !asks_.empty() && o.price>=asks_.begin()->first
+                          : !bids_.empty() && o.price<=bids_.begin()->first)) return false;
+    if (o.type==OrderType::post_only) rest(book,o,placed_ms,nullptr);
+    else sweep(book,o);
+    return true;
 }
 
 void MatchingEngine::disconnect() noexcept {
@@ -196,6 +210,10 @@ Report MatchingEngine::ioc(const DepthBook& book, const Order& o) {
     check_book(book);
     check_paper_ioc(market_, o, rules_, book.top());
     ensure(!o.reduce_only, "paper positions are not modeled");
+    return sweep(book,o);
+}
+
+Report MatchingEngine::sweep(const DepthBook& book,const Order& o) {
     const auto& entry = orders_.submit(o);
     const bool buy = o.side == Side::buy;
     auto& spent = buy ? spent_asks_ : spent_bids_;

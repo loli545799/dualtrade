@@ -42,7 +42,8 @@ void depth(const std::string& path,bool five,unsigned rounds) {
     };
     for (auto& frame:frames) {
         auto update=frame.view(m);
-        auto event=source.apply_levels(update);
+        auto event=source.try_levels_at(update,update.received);
+        if (event==BookEvent::gap || event==BookEvent::malformed) std::abort();
         if (event==BookEvent::heartbeat) continue;
         auto top=[&](Side s){auto levels=source.levels(s);return levels.first(std::min<std::size_t>(levels.size(),5));};
         auto msg=std::string(R"({"arg":{"channel":")")+(five ? "books5":"books")+R"(","instId":"BTC-USDT-SWAP"},)";
@@ -93,7 +94,7 @@ void feature(const std::string& path,unsigned levels,unsigned rounds,unsigned mo
         for (unsigned round=0;round<rounds;++round) for (const auto& frame:frames) {
             auto u=frame.view(m);
             auto t=Clock::now();
-            auto event=d.book.try_levels(u);
+            auto event=d.book.try_levels_at(u,u.received);
             if (event==BookEvent::gap || event==BookEvent::malformed) std::abort();
             if (event==BookEvent::heartbeat) continue;
             d.deliver(event,t,stats.get(),u.bids.size()+u.asks.size());

@@ -281,8 +281,11 @@ BookEvent DepthBook::try_apply(std::string_view frame) {
 BookEvent DepthBook::apply_levels(const BookUpdate& u) {return checked(try_levels(u));}
 
 BookEvent DepthBook::try_levels(const BookUpdate& u) {
+    return try_levels_at(u,Clock::now());
+}
+BookEvent DepthBook::try_levels_at(const BookUpdate& u,Clock::time_point now) {
     auto bad=[&] {reset(); return BookEvent::malformed;};
-    if (!market_.same_instrument(u.market) || u.received==Clock::time_point{} || u.received>Clock::now() ||
+    if (!market_.same_instrument(u.market) || u.received==Clock::time_point{} || u.received>now ||
         u.next<0 || u.timestamp<=0) return bad();
     if (tracked_) for (auto& list:changes_) list.clear();
     if (u.snapshot) {

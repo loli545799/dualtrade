@@ -51,7 +51,9 @@ class MatchingEngine {
     std::uint64_t revision_{};
     std::vector<Fill> fills_;
     void rest(const DepthBook&,const Order&,std::int64_t,const ManagedOrder*);
+    bool synchronized(const DepthBook&) const noexcept;
     void check_book(const DepthBook&) const;
+    Report sweep(const DepthBook&,const Order&);
     void execute(const ManagedOrder&, Fixed price, Fixed size, bool maker, std::int64_t ts);
 public:
     MatchingEngine(Market, Rules, Fees fees = {});
@@ -73,6 +75,7 @@ public:
     void disconnect() noexcept;
     void post(const DepthBook&, const Order&, std::int64_t placed_ms);
     Report ioc(const DepthBook&, const Order&);
+    bool try_place(const DepthBook&,const Order&,std::int64_t placed_ms,Clock::time_point);
     Report cancel(std::string_view id);
     const OrderManager& orders() const { return orders_; }
     const auto& fills() const { return fills_; }

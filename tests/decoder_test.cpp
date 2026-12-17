@@ -1,4 +1,4 @@
-#include "okx_scan.hpp"
+#include "book_scan.hpp"
 #include "fixtures.hpp"
 #include <boost/json.hpp>
 #include <algorithm>
@@ -71,10 +71,10 @@ std::string mutate(std::string s,std::mt19937_64& rng,unsigned i) {
 
 struct Sample {
     Market market;
-    std::string quote;
+    std::string frame;
 
-    explicit Sample(const std::string& frame)
-        :market(Market(Venue::okx_swap,base(frame)).public_feed()),quote(frame) {}
+    explicit Sample(const std::string& line)
+        :market(Market(Venue::okx_swap,base(line)).public_feed()),frame(line) {}
     static std::string base(const std::string& frame) {
         auto root=json::parse(frame);
         std::string inst(root.at("arg").at("instId").as_string());
@@ -99,13 +99,13 @@ WireStatus compare_quote(const Market& m,std::string_view s) {
 void quotes(const std::vector<Sample>& samples) {
     auto& market=samples.front().market;
     auto start=scan::quote_fallbacks;
-    for (auto& sample:samples) CHECK(compare_quote(sample.market,sample.quote)==WireStatus::ok);
+    for (auto& sample:samples) CHECK(compare_quote(sample.market,sample.frame)==WireStatus::ok);
     CHECK(start==scan::quote_fallbacks);
     CHECK(compare_quote(market,"pong")==WireStatus::control);
     CHECK(compare_quote(market,R"({"event":"subscribe"})")==WireStatus::control);
     CHECK(compare_quote(market,R"({"event":"notice"})")==WireStatus::control);
     CHECK(compare_quote(market,R"({"event":"error"})")==WireStatus::malformed);
-    auto& frame=samples.front().quote;
+    auto& frame=samples.front().frame;
     for (unsigned i=0;i<frame.size();++i)
         CHECK(compare_quote(market,std::string_view(frame).substr(0,i))==WireStatus::malformed);
     for (auto input:{"\"new\":3,","\"\\u0061rg\":{},","\"x\":1e3,"}) {
@@ -122,7 +122,7 @@ void quotes(const std::vector<Sample>& samples) {
     start=scan::quote_fallbacks;
     for (unsigned i=0;i<120000;++i) {
         auto& sample=samples[rng()%samples.size()];
-        auto changed=mutate(sample.quote,rng,i);
+        auto changed=mutate(sample.frame,rng,i);
         auto before=scan::quote_fallbacks;
         auto status=compare_quote(sample.market,changed);
         if (i%8==2) CHECK(status==WireStatus::ok && before==scan::quote_fallbacks);
@@ -131,13 +131,72 @@ void quotes(const std::vector<Sample>& samples) {
     std::cout<<"BBO captured="<<samples.size()<<" mutations=120000 valid="<<valid
              <<" fallbacks="<<scan::quote_fallbacks-start<<'\n';
 }
-} // namespace
 
-int main(int argc,char** argv) {
-    CHECK(argc==2);
-    std::ifstream in(argv[1]);
+WireStatus compare_book(const Market& m,std::string_view frame) {
+    BookPacket a,b;
+    auto t=Clock::now();
+    auto expected=scan::dom_book(m,frame,a,t);
+    auto observed=decode_book(m,frame,b,t);
+    CHECK(observed==expected);
+    if (observed==WireStatus::ok) {
+        CHECK(a.prev==b.prev && a.next==b.next && a.ts==b.ts && a.received==b.received);
+        CHECK(a.snapshot==b.snapshot && a.nb==b.nb && a.na==b.na && a.checksum==b.checksum);
+        auto equal=[](const Level& x,const Level& y){
+            return x.price==y.price && x.size==y.size && x.orders==y.orders;
+        };
+        CHECK(std::equal(a.bids.begin(),a.bids.begin()+a.nb,b.bids.begin(),equal));
+        CHECK(std::equal(a.asks.begin(),a.asks.begin()+a.na,b.asks.begin(),equal));
+    }
+    return observed;
+}
+
+void books(const std::vector<Sample>& samples) {
+    using enum WireStatus;
+    auto start=scan::book_fallbacks;
+    for (auto& sample:samples) CHECK(compare_book(sample.market,sample.frame)==ok);
+    CHECK(start==scan::book_fallbacks);
+    const Market market(Venue::okx_spot);
+    CHECK(compare_book(market,"pong")==control);
+    CHECK(compare_book(market,R"({"event":"notice"})")==control);
+    CHECK(compare_book(market,R"({"event":"error"})")==malformed);
+    std::string snapshot=R"({"data":[{"ts":"1","seqId":5,"prevSeqId":-1,"bids":[["3","1","0","14"]],"asks":[["4","1","0","3"]]}],"arg":{"instId":"BTC-USDT","channel":"books"},"action":"snapshot"})";
+    CHECK(compare_book(market,snapshot)==ok);
+    snapshot.replace(snapshot.find(R"(["3","1")"),8,R"(["3","0")");
+    CHECK(compare_book(market,snapshot)==malformed);
+    std::string prefix=R"({"data":[{"ts":1,"seqId":7,"prevSeqId":6,"bids":[)";
+    std::string suffix=R"(],"asks":[]}],"arg":{"instId":"BTC-USDT","channel":"books"},"action":"update"})";
+    for (unsigned i=0;i<800;++i) {
+        if (i) prefix+=',';
+        prefix+=R"(["3","1","0","2"])";
+    }
+    CHECK(compare_book(market,prefix+suffix)==ok);
+    CHECK(compare_book(market,prefix+R"(,["3","1","0","2"])"+suffix)==malformed);
+    std::mt19937_64 rng(334107);
+    start=scan::book_fallbacks;
+    unsigned valid=0;
+    for (unsigned i=0;i<120000;++i) {
+        auto& sample=samples[rng()%samples.size()];
+        auto changed=mutate(sample.frame,rng,i);
+        auto before=scan::book_fallbacks;
+        auto status=compare_book(sample.market,changed);
+        if (i%8==2) CHECK(status==ok && before==scan::book_fallbacks);
+        valid+=status==ok;
+    }
+    std::cout<<"BOOKS captured="<<samples.size()<<" mutations=120000 valid="<<valid
+             <<" fallbacks="<<scan::book_fallbacks-start<<'\n';
+}
+
+std::vector<Sample> load(const char* file) {
+    std::ifstream in(file);
     std::vector<Sample> samples;
     for (std::string line;std::getline(in,line);) samples.emplace_back(line);
     CHECK(in.eof() && samples.size()>=300);
-    quotes(samples);
+    return samples;
+}
+} // namespace
+
+int main(int argc,char** argv) {
+    CHECK(argc==3);
+    quotes(load(argv[1]));
+    books(load(argv[2]));
 }

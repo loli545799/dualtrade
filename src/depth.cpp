@@ -1,6 +1,7 @@
 #include "dualtrade/depth.hpp"
 #include "dualtrade/builtin.hpp"
 #include "wire.hpp"
+#include "book_scan.hpp"
 
 #include <algorithm>
 #include <array>
@@ -138,6 +139,16 @@ void DepthBook::reset() {
 }
 
 WireStatus decode_book(const Market& m,std::string_view frame,BookPacket& result,Clock::time_point start) {
+#ifndef DT_DOM_ONLY
+    if (!okx(m)) return WireStatus::malformed;
+    if (frame=="pong") return WireStatus::control;
+    if (scan::book(m,frame,result,start)) return WireStatus::ok;
+    ++scan::book_fallbacks;
+#endif
+    return scan::dom_book(m,frame,result,start);
+}
+
+WireStatus scan::dom_book(const Market& m,std::string_view frame,BookPacket& result,Clock::time_point start) {
     if (!okx(m)) return WireStatus::malformed;
     if (frame=="pong") return WireStatus::control;
     auto& memory=scratch();

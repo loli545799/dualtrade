@@ -1,7 +1,7 @@
 #pragma once
 #include "dualtrade/runner.hpp"
 #include "histogram.hpp"
-#include "okx_scan.hpp"
+#include "book_scan.hpp"
 #include "twin.hpp"
 
 namespace dt::profile {
@@ -16,7 +16,7 @@ struct ShadowStats {
         "depth-total","rows","idle-lt100us","idle-100us-1ms","idle-1-10ms","idle-10-100ms","idle-ge100ms"};
     std::array<Histogram<>,stages> dist;
     Histogram<true> bbo_wall,book_wall;
-    std::uint64_t zero{},present{},gaps{},bbo_rx{},book_rx{},bbo_fallbacks{};
+    std::uint64_t zero{},present{},gaps{},bbo_rx{},book_rx{},bbo_fallbacks{},book_fallbacks{};
     void merge(const ShadowStats& other) {
         for (unsigned i=0;i<stages;++i) dist[i].merge(other.dist[i]);
         bbo_wall.merge(other.bbo_wall);
@@ -27,13 +27,15 @@ struct ShadowStats {
         bbo_rx+=other.bbo_rx;
         book_rx+=other.book_rx;
         bbo_fallbacks+=other.bbo_fallbacks;
+        book_fallbacks+=other.book_fallbacks;
     }
     void print(std::ostream& out,std::string_view symbol) const {
         for (unsigned i=0;i<stages;++i) dist[i].print(out,symbol,names[i]);
         bbo_wall.print(out,symbol,"bbo-wall");
         book_wall.print(out,symbol,"book-wall");
         out<<"INPUT "<<symbol<<" bbo_rx="<<bbo_rx<<" book_rx="<<book_rx<<" checksum_present="<<present
-           <<" checksum_zero="<<zero<<" bbo_fallbacks="<<bbo_fallbacks<<" gaps="<<gaps<<'\n';
+           <<" checksum_zero="<<zero<<" bbo_fallbacks="<<bbo_fallbacks
+           <<" book_fallbacks="<<book_fallbacks<<" gaps="<<gaps<<'\n';
     }
     static unsigned bucket(Clock::duration idle) {
         return idle0+(idle>=100us)+(idle>=1ms)+(idle>=10ms)+(idle>=100ms);
@@ -104,11 +106,13 @@ public:
 
     WireStatus depth(unsigned source,std::string_view frame,Clock::time_point t0,
                      Clock::time_point start,Clock::time_point stop) {
+        const auto before=scan::book_fallbacks;
         auto result=decode_book(market_,frame,packet_,t0);
         packet_.decoded=Clock::now();
         if (result!=WireStatus::ok) return result;
         if (t0>=start && t0<stop) {
             ++stats_.book_rx;
+            stats_.book_fallbacks+=scan::book_fallbacks-before;
             stats_.present+=packet_.checksum.has_value();
             stats_.zero+=packet_.checksum==0;
         }

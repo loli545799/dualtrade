@@ -62,14 +62,34 @@ void Parent::stop(Reason why) noexcept {
     if (phase!=Phase::canceling) reason=why;
     phase=child ? Phase::canceling : Phase::done;
 }
-Plan Parent::plan(Time now,const Quote& q,const Rules& rules) noexcept {
+Plan Parent::plan(Time now,const Quote& q,const Rules& rules,bool ready) noexcept {
     if (phase==Phase::done) return {};
     if (now>=request.end) stop(Reason::expired);
     if (phase==Phase::canceling) return {Plan::cancel};
-    if (phase==Phase::done || phase==Phase::paused || now<request.start || now<retry) return {};
-    phase=Phase::working;
+    if (phase==Phase::done) return {};
+    if (!ready) {phase=Phase::paused; return {};}
+    if (reason!=Reason::budget) phase=Phase::working;
+    if (now<request.start || now<retry) return {};
     if (!child && children>=safety::children) {stop(Reason::failed); return {};}
-    return request.algo==Algorithm::twap ? Twap::next(*this,now,q,rules) : Iceberg::next(*this,now,q,rules);
+    auto next=request.algo==Algorithm::twap ? Twap::next(*this,now,q,rules) : Iceberg::next(*this,now,q,rules);
+    if (next.action!=Plan::place) return next;
+
+    // One live child per parent. Keep the cumulative value in price x lots
+    // until the last division, so rounding can never increase the budget.
+    auto& order=next.order;
+    const I available=I(safety::parent_cap)*unit*unit/rules.contract-value;
+    const I maximum=std::max<I>(0,available)/order.price/rules.step*rules.step;
+    if (maximum<order.size) {
+        if (maximum<rules.min_qty || maximum*order.price*rules.contract<I(rules.min_notional)*unit*unit) {
+            phase=Phase::paused;
+            reason=Reason::budget;
+            return {};
+        }
+        order.size=Fixed(maximum);
+    }
+    phase=Phase::working;
+    reason=Reason::none;
+    return next;
 }
 void Parent::placed(Id id,const Plan& p) noexcept {
     child=id;
@@ -104,7 +124,7 @@ bool Parent::update(Id id,const Report& previous,const Report& current) noexcept
     return true;
 }
 void Parent::print(std::ostream& out,std::string_view symbol) const {
-    constexpr std::string_view reasons[]={"unresolved","filled","canceled","expired","failed"};
+    constexpr std::string_view reasons[]={"unresolved","filled","canceled","expired","failed","budget"};
     out<<"PARENT "<<symbol<<" id="<<request.id<<" algo="<<(request.algo==Algorithm::twap ? "twap":"iceberg")
        <<" side="<<(request.side==Side::buy ? "buy":"sell")<<" quantity="<<format(request.quantity)
        <<" filled="<<format(filled)<<" avg="<<format(event(ParentKind::done).average)

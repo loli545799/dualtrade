@@ -21,7 +21,7 @@ struct Parent {
 
     ParentEvent event(ParentKind kind) const noexcept;
     void stop(Reason) noexcept;
-    Plan plan(Time,const Quote&,const Rules&) noexcept;
+    Plan plan(Time,const Quote&,const Rules&,bool ready=true) noexcept;
     void placed(Id,const Plan&) noexcept;
     bool update(Id,const Report& previous,const Report& current) noexcept;
     void print(std::ostream&,std::string_view) const;

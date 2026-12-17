@@ -80,7 +80,7 @@ template<Strategy S,class Port> struct Feed {
         if (o.warm_us) warmer.emplace(m,r);
         if constexpr (demo) {
             port.attach(engine);
-            engine.d.position=port.initial;
+            engine.initialize_position(port.initial);
             engine.recovering=true;
         }
         for (unsigned i=0;i<o.lanes.sources;++i) {

@@ -26,7 +26,8 @@ struct Watch {
     static constexpr std::string_view name="watch";
     explicit Watch(Parameters) {}
     std::array<ExecEvent,32> exec{};
-    unsigned n{};
+    unsigned n{},pauses{};
+    void on_parent(Context&,const ParentEvent& event) noexcept {pauses+=event.kind==ParentKind::paused;}
     void on_exec(Context&,const ExecEvent& e) noexcept {if (n<exec.size()) exec[n++]=e;}
 };
 
@@ -270,6 +271,69 @@ void cancel_full() {
     s.e.tick(s.t+2ms);
     CHECK(p.cancels==1 && port.ws->waiting()==size+1);
 }
+void exposure(std::string_view test) {
+    const auto m=Market(test=="swap_cap" ? Venue::okx_swap : Venue::okx_spot).public_feed();
+    constexpr Fixed lot=unit/1000;
+    Rules r{unit,lot,lot,unit};
+    PaperPort port(m,r);
+    Scenario s(m,r,port);
+    auto& e=s.e;
+    e.initialize_position({unit,0,0,0,0,false});
+    s.q.bid=49999*unit;
+    s.q.ask=50000*unit;
+    e.quote(s.q,s.t,s.t,s.t);
+    auto check=[&](Side side,Fixed qty) {
+        return e.check(materialize({side,side==Side::buy ? s.q.bid : s.q.ask,qty,OrderType::post_only},placeholder));
+    };
+    if (test=="swap_cap") {
+        CHECK(check(Side::buy,lot)==Block::risk);
+        return;
+    }
+    CHECK(check(Side::buy,lot)==Block::none);
+    CHECK(e.d.position.net==unit && !e.d.position.basis_known);
+    for (auto side:{Side::buy,Side::sell}) {
+        e.d.position.net=unit+(side==Side::buy ? 4 : -4)*lot;
+        CHECK(check(side,lot)==Block::none && check(side,2*lot)==Block::risk);
+        e.d.working[0]={1,0,{side,s.q.bid,2*lot,OrderType::post_only},lot,State::partial};
+        e.d.active=1;
+        CHECK(check(side,lot)==Block::risk);
+        CHECK(check(side==Side::buy ? Side::sell : Side::buy,lot)==Block::none);
+        e.d.active=0;
+    }
+}
+
+void budget() {
+    auto m=Market(Venue::okx_spot).public_feed();
+    Rules r{unit,unit/10,unit/10,3*unit};
+    PaperPort port(m,r);
+    Scenario s(m,r,port);
+    auto& e=s.e;
+    s.q.bid=99*unit;
+    s.q.ask=100*unit;
+    ParentRequest req{1,Algorithm::iceberg,Side::sell,25*unit/10,s.q.ask,15*unit/10,s.t,s.t+10s,1,1,false};
+    auto p=e.parents.submit(req,s.q,r,s.t);
+    CHECK(p);
+    auto first=p->plan(s.t,s.q,r);
+    CHECK(first.order.size==15*unit/10);
+    p->placed(1,first);
+    CHECK(p->update(1,{},Report{State::canceled,unit,100*unit}));
+    s.q.bid=150*unit;
+    s.q.ask=151*unit;
+    auto second=p->plan(s.t+1s,s.q,r);
+    CHECK(second.action==Plan::place && second.order.size==9*unit/10);
+    p->placed(2,second);
+    CHECK(p->update(2,{},Report{State::filled,second.order.size,second.order.price}));
+    CHECK(p->value<=__int128_t(safety::parent_cap)*unit);
+    e.d.quote=s.q;
+    e.tick(s.t+1s);
+    CHECK(!p->child && p->phase==Phase::paused && p->reason==Reason::budget);
+    e.tick(s.t+1s);
+    CHECK(e.d.strategy.pauses==1);
+    s.q.bid=99*unit;
+    s.q.ask=100*unit;
+    auto third=p->plan(s.t+2s,s.q,r);
+    CHECK(third.action==Plan::place && third.order.size==unit/10 && p->phase==Phase::working);
+}
 } // namespace
 
 int main(int argc,char** argv) try {
@@ -279,6 +343,8 @@ int main(int argc,char** argv) try {
     else if (test.starts_with("timer_")) timer(test);
     else if (test.starts_with("drop_")) drop(test=="drop_published");
     else if (test=="cancel_full") cancel_full();
+    else if (test=="parent_budget") budget();
+    else if (test.ends_with("_cap")) exposure(test);
     else matching(test);
     std::cout<<"PASS "<<test<<'\n';
 } catch (const std::exception& e) {

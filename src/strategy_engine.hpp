@@ -8,6 +8,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
     P& port;
     Metrics& metrics;
     std::atomic<bool>& kill;
+    Fixed opening_base{};
     Parents parents;
     Capture tape;
     bool observing{},recovering{},stopping{},failed{};
@@ -49,6 +50,10 @@ template<Strategy S,ExecutionPort P> struct Engine {
             if (why==Block::none) defer(FeedStatus{Channel::bbo,Health::live,now});
         }
     }
+    void initialize_position(const PositionBook& initial) noexcept {
+        d.position=initial;
+        opening_base=d.market.traits().perpetual ? 0 : initial.net;
+    }
     Block check(const Order& o) const noexcept {
         if (!d.status.ready()) return d.status.reason;
         if (kill.load(std::memory_order_relaxed) || failed) return Block::risk;
@@ -59,7 +64,8 @@ template<Strategy S,ExecutionPort P> struct Engine {
             if (d.active>=slots.size()) return Block::risk;
             if (now<next) return Block::risk;
             using I=__int128_t;
-            I exposure=o.side==Side::buy ? I(d.position.net) : -I(d.position.net);
+            const I net=I(d.position.net)-opening_base;
+            I exposure=o.side==Side::buy ? net : -net;
             exposure+=o.size;
             for (unsigned i=0;i<d.active;++i) {
                 const auto& w=d.working[i];
@@ -205,16 +211,13 @@ template<Strategy S,ExecutionPort P> struct Engine {
         for (auto& p:parents.all()) {
             if (p.phase==Phase::done) continue;
             if (halt) p.stop(Reason::canceled);
-            if (p.phase!=Phase::done && p.phase!=Phase::canceling) {
-                if (!d.status.ready() && p.phase!=Phase::paused) {
-                    p.phase=Phase::paused;
-                    defer(p.event(ParentKind::paused));
-                } else if (d.status.ready() && p.phase==Phase::paused) {
-                    p.phase=Phase::working;
-                    defer(p.event(ParentKind::resumed));
-                }
-            }
-            auto plan=p.plan(now,d.quote,d.rules);
+            auto before=p.phase;
+            auto reason=p.reason;
+            auto plan=p.plan(now,d.quote,d.rules,d.status.ready());
+            if (p.phase==Phase::paused && (before!=Phase::paused || p.reason!=reason))
+                defer(p.event(ParentKind::paused));
+            if (p.phase==Phase::working && before==Phase::paused)
+                defer(p.event(ParentKind::resumed));
             if (p.phase==Phase::done) defer(p.event(ParentKind::done));
             if (plan.action==Plan::cancel) cancel(p.child);
             else if (plan.action==Plan::place) place(plan,&p);

@@ -44,7 +44,7 @@ struct ExecEvent {
 };
 enum class ParentKind { accepted,rejected,progress,paused,resumed,done };
 enum class Phase { pending,working,paused,canceling,done };
-enum class Reason { none,filled,canceled,expired,failed };
+enum class Reason { none,filled,canceled,expired,failed,budget };
 struct ParentEvent {
     ParentKind kind;
     Id id;

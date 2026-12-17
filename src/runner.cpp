@@ -32,17 +32,7 @@ bool RiskLane::flush() {
     return !pending_.size();
 }
 bool RiskLane::admit(unsigned symbol,Fixed amount,Clock::time_point now,std::uint64_t id) {
-    if (symbol>=max_symbols) return false;
-    Hold* free=nullptr;
-    for (auto& slot:open_[symbol]) {
-        if (!slot.amount) free=&slot;
-        else if (slot.id==id) return false;
-    }
-    if (!free || !flush() || !queue_.writable() || !process_.take(amount,now,split_ ? &credit_ : nullptr)) return false;
-    *free={id,amount};
-    // Only this producer can consume the free slot just observed.
-    if (!queue_.try_push({symbol,amount,State::unknown})) std::terminate();
-    return true;
+    return admit_if(symbol,amount,id,[&]{return process_.take(amount,now,split_ ? &credit_ : nullptr);});
 }
 void RiskLane::settle(unsigned symbol,Fixed retained,State state,std::uint64_t id) {
     auto& slots=open_.at(symbol);

@@ -35,6 +35,7 @@ class ProcessRisk {
     using Local=Credit<safety::process_cap,8*unit>;
     alignas(64) std::atomic<std::int64_t> next_ns_{};
     friend class RiskLane;
+    friend struct RiskProbe;
     bool take(Fixed,Clock::time_point,Local*);
 public:
     Fixed charged() const {return capital_.charged();}
@@ -48,6 +49,21 @@ class RiskLane {
     struct Hold {std::uint64_t id{}; Fixed amount{};};
     PendingBatch<RiskReport,max_symbols*safety::working> pending_;
     std::array<std::array<Hold,safety::working>,max_symbols> open_{};
+    friend struct RiskProbe;
+    template<class Take>
+    bool admit_if(unsigned symbol,Fixed amount,std::uint64_t id,Take take) {
+        if (symbol>=max_symbols) return false;
+        Hold* free=nullptr;
+        for (auto& slot:open_[symbol]) {
+            if (!slot.amount) free=&slot;
+            else if (slot.id==id) return false;
+        }
+        if (!free || !flush() || !queue_.writable() || !take()) return false;
+        *free={id,amount};
+        // Only this producer can consume the free slot just observed.
+        if (!queue_.try_push({symbol,amount,State::unknown})) std::terminate();
+        return true;
+    }
 public:
     explicit RiskLane(ProcessRisk& risk,bool split=false)
         :process_(risk),credit_(risk.capital_),split_(split){}

@@ -62,7 +62,8 @@ struct Burst {
 int main(int argc,char** argv) {
     if (argc!=5) return 2;
     auto rounds=std::stoul(argv[3]);
-    auto cpus=profile::allowed_cpus(2);
+    auto mask=profile::affinity();
+    auto cpus=profile::allowed_cpus(CPU_COUNT(&mask)>1 ? 2 : 1);
     asio::io_context remote;
     ssl::context tls(ssl::context::tls_server);
     tls.use_certificate_chain_file(argv[1]);
@@ -70,7 +71,7 @@ int main(int argc,char** argv) {
     tcp::acceptor acceptor(remote,{asio::ip::address_v4::loopback(),0});
     auto endpoint=acceptor.local_endpoint();
     auto peer=std::async(std::launch::async,[&]{
-        profile::pin(cpus[1]);
+        profile::pin(cpus.back());
         Stream server(remote,tls);
         acceptor.accept(beast::get_lowest_layer(server).socket());
         server.next_layer().handshake(ssl::stream_base::server);

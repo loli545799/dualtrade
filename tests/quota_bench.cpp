@@ -1,4 +1,4 @@
-#include "dualtrade/quota.hpp"
+#include "dualtrade/runner.hpp"
 #include "affinity.hpp"
 #include "histogram.hpp"
 #include <barrier>
@@ -6,9 +6,20 @@
 #include <random>
 #include <thread>
 
+namespace dt {
+// Omit only the production 200 ms clock. The 250 USDT test pool can
+// cover all three simultaneous seven-USDT reservations and their leases.
+struct RiskProbe {
+    template<bool Split> static bool admit(RiskLane& lane,Fixed amount,unsigned id) {
+        return lane.admit_if(0,amount,id,[&] {
+            if constexpr (Split) return lane.credit_.take(amount);
+            else return lane.process_.capital_.take(amount);
+        });
+    }
+};
+}
 using namespace dt;
 namespace {
-constexpr Fixed cap=1000000*unit;
 struct alignas(64) Result {
     profile::Histogram<> latency;
     Clock::time_point start,end;
@@ -16,25 +27,23 @@ struct alignas(64) Result {
 template<bool Split> void measure(unsigned n,unsigned count) {
     auto cpus=profile::allowed_cpus(n);
     std::vector<Result> results(n);
-    Quota<cap> pool;
+    ProcessRisk pool;
     std::barrier start(n);
     std::vector<std::jthread> workers;
     for (unsigned i=0;i<n;++i) workers.emplace_back([&,i]{
         profile::pin(cpus[i]);
-        Credit<cap,8*unit> local(pool);
-        auto& lane=[&]() -> auto& {
-            if constexpr (Split) return local;
-            else return pool;
-        }();
+        RiskLane lane(pool,Split);
         auto& own=results[i];
         start.arrive_and_wait();
         own.start=Clock::now();
         for (unsigned j=0;j<count;++j) {
             auto amount=Fixed(j%7+1)*unit;
             auto begin=Clock::now();
-            if (!lane.take(amount)) std::abort();
+            if (!RiskProbe::admit<Split>(lane,amount,j)) std::abort();
             auto end=Clock::now();
-            lane.settle(amount);
+            lane.settle(0,0,State::canceled,j);
+            RiskReport report;
+            if (!lane.consume(report) || !lane.consume(report)) std::abort();
             own.latency.add((end-begin).count());
         }
         own.end=Clock::now();

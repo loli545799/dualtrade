@@ -8,6 +8,10 @@ struct Level {
     Fixed price, size;
     std::uint32_t orders;
 };
+struct LevelChange {
+    Side side;
+    Fixed price,old_size,new_size;
+};
 struct Trade {
     std::int64_t id, timestamp;
     Side taker;
@@ -32,6 +36,10 @@ struct BookUpdate {
 class DepthBook {
     Market market_;
     std::vector<Level> bids_, asks_;
+    // Opt in once at startup. Changes describe membership of the requested
+    // prefix, including price levels shifted across its boundary.
+    std::array<std::vector<LevelChange>,2> changes_;
+    unsigned tracked_{};
     std::int64_t seq_ = -1, timestamp_ = 0;
     Clock::time_point received_{};
     std::uint64_t revision_{};
@@ -40,6 +48,9 @@ class DepthBook {
 public:
     static constexpr size_t capacity = 400;
     explicit DepthBook(Market);
+    void track_changes(unsigned levels=capacity);
+    unsigned tracked() const noexcept {return tracked_;}
+    std::span<const LevelChange> changes(Side side) const noexcept {return changes_[unsigned(side)];}
     void reset();
     BookEvent try_apply(std::string_view frame);
     BookEvent try_levels(const BookUpdate&);

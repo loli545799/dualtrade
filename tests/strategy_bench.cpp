@@ -77,13 +77,15 @@ void depth(const std::string& path,bool five,unsigned rounds) {
     bytes.print(std::cout,"ALL","depth-bytes");
     std::cout<<"DEPTH five="<<five<<" hash="<<hash<<" allocations="<<alloc.calls<<'\n';
 }
-void feature(const std::string& path,unsigned levels,unsigned rounds) {
+void feature(const std::string& path,unsigned levels,unsigned rounds,unsigned mode) {
     auto frames=read(path);
     Market m(Venue::okx_swap);
     auto stats=std::make_unique<Metrics>();
     Parameters params;
     params.levels=levels;
+    params.incremental=mode==1;
     Dispatcher<Imbalance> d(m,fixtures::filters(m.venue),params);
+    if (mode==2) d.book.track_changes(levels);
     std::uint64_t hash=0;
     Count alloc;
     count(alloc,[&]{
@@ -102,7 +104,7 @@ void feature(const std::string& path,unsigned levels,unsigned rounds) {
     stats->callbacks[1].print(std::cout,"ALL","on_book");
     stats->large.print(std::cout,"ALL","on_book_200");
     stats->contention.depth.print(std::cout,"ALL","apply-feature");
-    std::cout<<"FEATURE levels="<<levels<<" frames="<<frames.size()<<" hash="<<hash<<" allocations="<<alloc.calls<<'\n';
+    std::cout<<"FEATURE mode="<<mode<<" levels="<<levels<<" frames="<<frames.size()<<" hash="<<hash<<" allocations="<<alloc.calls<<'\n';
 }
 void cold(unsigned sleep_ms,unsigned n) {
     Market m(Venue::okx_spot);
@@ -143,7 +145,8 @@ void cold(unsigned sleep_ms,unsigned n) {
 }
 int main(int argc,char** argv) {
     if (argc==4 && std::string_view(argv[1])=="cold") cold(std::stoul(argv[2]),std::stoul(argv[3]));
-    else if (argc==5 && std::string_view(argv[1])=="book") feature(argv[2],std::stoul(argv[3]),std::stoul(argv[4]));
+    else if ((argc==5 || argc==6) && std::string_view(argv[1])=="book")
+        feature(argv[2],std::stoul(argv[3]),std::stoul(argv[4]),argc==6 ? std::stoul(argv[5]) : 0);
     else if (argc==5 && std::string_view(argv[1])=="depth") depth(argv[2],std::stoul(argv[3]),std::stoul(argv[4]));
     else return 2;
 }

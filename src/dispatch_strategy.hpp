@@ -52,7 +52,9 @@ template<Strategy S> struct Dispatcher {
     TradingStatus status;
     Intents intents;
     Time timer=Time::max();
-    Dispatcher(const Market& m,Rules r,Parameters p):market(m),rules(r),params(p),strategy(p),book(m) {}
+    Dispatcher(const Market& m,Rules r,Parameters p):market(m),rules(r),params(p),strategy(p),book(m) {
+        if constexpr (Books<S>) if (p.incremental) book.track_changes(p.levels);
+    }
 
     template<class T> void deliver(const T& e,Time now,Metrics* stats,unsigned rows=0) noexcept {
         intents.clear();

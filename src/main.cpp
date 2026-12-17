@@ -339,6 +339,7 @@ int main(int argc, char** argv) try {
                 };
                 auto& p=o.params;
                 if (key=="levels") p.levels=count_arg(v);
+                else if (key=="incremental") p.incremental=flag();
                 else if (key=="budget_ns") p.budget_ns=count_arg(v);
                 else if (key=="pool") p.pool=count_arg(v);
                 else if (key=="qty") p.quantity=decimal(v);

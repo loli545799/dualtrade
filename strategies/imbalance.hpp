@@ -6,9 +6,16 @@ struct Imbalance {
     Parameters p;
     __int128_t bid{},ask{};
     Fixed last{};
+    bool initialized{};
     Side taker{};
     explicit Imbalance(Parameters params):p(params) {}
-    void on_book(Context&,const DepthBook& b,BookEvent) noexcept {
+    void on_book(Context&,const DepthBook& b,BookEvent event) noexcept {
+        if (p.incremental && initialized && event==BookEvent::change && b.tracked()==p.levels) {
+            for (const auto& l:b.changes(Side::buy)) bid+=l.new_size-l.old_size;
+            for (const auto& l:b.changes(Side::sell)) ask+=l.new_size-l.old_size;
+            return;
+        }
+        initialized=true;
         auto sum=[&](Side side) {
             auto levels=b.levels(side);
             __int128_t result{};

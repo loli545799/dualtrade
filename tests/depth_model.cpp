@@ -1,4 +1,5 @@
 #include "dualtrade/depth.hpp"
+#include "dispatch_strategy.hpp"
 #include <algorithm>
 #include <array>
 #include <iostream>
@@ -60,6 +61,15 @@ void invalid(DepthBook& book, const std::string& input) {
 int main() try {
     DepthBook book(Market{Venue::okx_spot});
     Model bids,asks;
+    using namespace dt::strategy;
+    Parameters params;
+    params.incremental=true;
+    auto m=Market(Venue::okx_spot);
+    std::vector<std::unique_ptr<Dispatcher<Imbalance>>> cases;
+    for (auto n:{1,5,100,400}) {
+        params.levels=n;
+        cases.push_back(std::make_unique<Dispatcher<Imbalance>>(m,Rules{},params));
+    }
     std::mt19937 random(2048);
     std::array<int,800> indices{};
     std::iota(indices.begin(),indices.end(),1);
@@ -78,7 +88,26 @@ int main() try {
     };
     for (int seq=0; seq<=1000; ++seq) {
         const auto b=generate(seq), a=generate(seq);
-        book.apply(frame(seq,b,a));
+        auto text=frame(seq,b,a);
+        book.apply(text);
+        BookPacket update{};
+        if (decode_book(m,text,update,Clock::now())!=WireStatus::ok) return 2;
+        for (auto& d:cases) {
+            auto event=d->book.apply_levels(update.view(m));
+            d->deliver(event,update.received,nullptr);
+            for (auto side:{Side::buy,Side::sell}) {
+                auto levels=book.levels(side);
+                __int128_t total{};
+                for (auto l:levels.first(std::min<std::size_t>(levels.size(),d->params.levels))) total+=l.size;
+                if ((side==Side::buy ? d->strategy.bid : d->strategy.ask)!=total)
+                    throw std::runtime_error("incremental feature mismatch "+std::to_string(seq));
+                auto changes=d->book.changes(side);
+                if (changes.size()>800) throw std::runtime_error("unbounded changes");
+                for (auto& change:changes)
+                    if (change.old_size==change.new_size || change.side!=side)
+                        throw std::runtime_error("invalid level delta");
+            }
+        }
         compare(book,Side::buy,bids,b);
         compare(book,Side::sell,asks,a);
     }

@@ -83,7 +83,9 @@ std::size_t normalize(std::span<Level> changes, Side side) {
     return count;
 }
 
-void patch_many(std::vector<Level>& levels, const auto& rows, Side side) {
+template<bool Track=false>
+void patch_many(std::vector<Level>& levels,const auto& rows,Side side,
+                std::vector<LevelChange>* changes_out=nullptr) {
     std::array<Level,DepthBook::capacity*2> changes;
     bool sorted=true;
     // Even a row below our depth cap can invalidate the entire frame.
@@ -91,7 +93,7 @@ void patch_many(std::vector<Level>& levels, const auto& rows, Side side) {
         changes[i]=rows[i];
         if (i && !better(side,changes[i-1].price,changes[i].price)) sorted=false;
     }
-    if (!sorted && rows.size()<64) {
+    if (!Track && !sorted && rows.size()<64) {
         // Small unsorted frames still benefit from direct updates.
         for (std::size_t i=0; i<rows.size(); ++i) apply_one(levels,changes[i],side,false);
         return;
@@ -105,10 +107,15 @@ void patch_many(std::vector<Level>& levels, const auto& rows, Side side) {
             result[out++]=levels[old++];
         } else {
             const auto& update=changes[delta++];
-            if (old<levels.size() && levels[old].price==update.price) ++old;
+            Fixed previous=0;
+            if (old<levels.size() && levels[old].price==update.price) previous=levels[old++].size;
+            if constexpr (Track) if (previous!=update.size)
+                changes_out->push_back({side,update.price,previous,update.size});
             if (update.size) result[out++]=update;
         }
     }
+    if constexpr (Track) for (;old<levels.size();++old)
+        changes_out->push_back({side,levels[old].price,levels[old].size,0});
     levels.assign(result.begin(),result.begin()+out);
 }
 
@@ -122,6 +129,70 @@ bool patch(std::vector<Level>& levels,std::span<const Level> rows,Side side,bool
     if (levels.size() > DepthBook::capacity) levels.resize(DepthBook::capacity);
     return true;
 }
+// Common full-view case. On sorted, distinct edits record old sizes at
+// the same lower_bound used to update the book. Fold final truncations
+// into the change at that price, so a transient insertion is invisible.
+bool tracked_patch(std::vector<Level>& levels,std::span<const Level> rows,Side side,
+                   bool snapshot,unsigned n,std::vector<LevelChange>& delta) {
+    if (rows.size()>DepthBook::capacity*2) return false;
+    bool direct=n==DepthBook::capacity && !snapshot && rows.size()<32;
+    for (std::size_t i=1;direct && i<rows.size();++i)
+        direct=better(side,rows[i-1].price,rows[i].price);
+    auto record=[&](Fixed px,Fixed from,Fixed to) {
+        if (from!=to) delta.push_back({side,px,from,to});
+    };
+    if (direct) {
+        for (auto l:rows) {
+            if (l.price<=0 || l.size<0) return false;
+            auto it=locate(levels,side,l.price);
+            if (it!=levels.end() && it->price==l.price) {
+                record(l.price,it->size,l.size);
+                if (!l.size) levels.erase(it);
+                else *it=l;
+            } else if (l.size) {
+                record(l.price,0,l.size);
+                levels.insert(it,l);
+            }
+        }
+        while (levels.size()>n) {
+            auto tail=levels.back();
+            levels.pop_back();
+            auto it=std::find_if(delta.begin(),delta.end(),[&](auto& d){return d.price==tail.price;});
+            if (it==delta.end()) record(tail.price,tail.size,0);
+            else if (it->old_size) it->new_size=0;
+            else delta.erase(it);
+        }
+        return true;
+    }
+    // Large edits already merge two ordered sequences. Emit changes while
+    // both cursors are hot instead of copying and diffing the whole book.
+    if (n==DepthBook::capacity && !snapshot) {
+        for (const auto& l:rows) if (l.price<=0 || l.size<0) return false;
+        patch_many<true>(levels,rows,side,&delta);
+        return true;
+    }
+    std::array<Level,DepthBook::capacity> before;
+    auto old=std::min<std::size_t>(n,levels.size());
+    std::copy_n(levels.begin(),old,before.begin());
+    if (snapshot) levels.clear();
+    if (!patch(levels,rows,side,snapshot)) return false;
+    auto count=std::min<std::size_t>(n,levels.size());
+    // The union of two N-level prefixes has at most 2N distinct prices.
+    for (std::size_t i=0,j=0;i<old || j<count;) {
+        if (i==old || (j<count && better(side,levels[j].price,before[i].price))) {
+            record(levels[j].price,0,levels[j].size);
+            ++j;
+        } else if (j==count || better(side,before[i].price,levels[j].price)) {
+            record(before[i].price,before[i].size,0);
+            ++i;
+        } else {
+            record(before[i].price,before[i].size,levels[j].size);
+            ++i;
+            ++j;
+        }
+    }
+    return true;
+}
 } // namespace
 
 DepthBook::DepthBook(Market m) : market_(std::move(m)) {
@@ -129,7 +200,13 @@ DepthBook::DepthBook(Market m) : market_(std::move(m)) {
     asks_.reserve(capacity * 3);
 }
 
+void DepthBook::track_changes(unsigned levels) {
+    if (!levels || levels>capacity) throw std::invalid_argument("invalid depth prefix");
+    for (auto& list:changes_) list.reserve(capacity*2);
+    tracked_=levels;
+}
 void DepthBook::reset() {
+    for (auto& list:changes_) list.clear();
     bids_.clear();
     asks_.clear();
     seq_ = -1;
@@ -207,9 +284,10 @@ BookEvent DepthBook::try_levels(const BookUpdate& u) {
     auto bad=[&] {reset(); return BookEvent::malformed;};
     if (!market_.same_instrument(u.market) || u.received==Clock::time_point{} || u.received>Clock::now() ||
         u.next<0 || u.timestamp<=0) return bad();
+    if (tracked_) for (auto& list:changes_) list.clear();
     if (u.snapshot) {
         if (u.previous!=-1) return bad();
-        reset();
+        if (!tracked_) reset();
     } else {
         if (!ready() || u.previous!=seq_) { reset(); return BookEvent::gap; }
         if (u.next==u.previous) {
@@ -217,7 +295,11 @@ BookEvent DepthBook::try_levels(const BookUpdate& u) {
             return BookEvent::heartbeat;
         }
     }
-    if (!patch(bids_,u.bids,Side::buy,u.snapshot) || !patch(asks_,u.asks,Side::sell,u.snapshot) ||
+    auto update=[&](auto& levels,auto rows,Side side){
+        if (tracked_) return tracked_patch(levels,rows,side,u.snapshot,tracked_,changes_[unsigned(side)]);
+        return patch(levels,rows,side,u.snapshot);
+    };
+    if (!update(bids_,u.bids,Side::buy) || !update(asks_,u.asks,Side::sell) ||
         bids_.empty() || asks_.empty() || bids_.front().price>=asks_.front().price) return bad();
     seq_=u.next;
     timestamp_=u.timestamp;

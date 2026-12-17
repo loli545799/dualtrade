@@ -3,17 +3,20 @@
 #include <algorithm>
 
 namespace dt {
-// Non-bursting refill. Tokens are returned exactly two seconds after use.
+// A smaller transit time on the next send can put both arrivals in the
+// same two-second venue window. Delay reuse by 10 ms to absorb jitter.
 // The smaller single-order bucket is shared across single and batch sends
 // for each action. This is stricter than the separate 300-order bucket.
 class Tokens {
     std::array<Clock::time_point,execution::token_capacity> due_{};
     unsigned head_{};
 public:
+    static constexpr auto cooldown=execution::refill+std::chrono::milliseconds(10);
+    static_assert(cooldown>safety::period);
     bool take(unsigned n,Clock::time_point t) noexcept {
         if (!n || n>execution::tokens || due_[(head_+n-1)%execution::tokens]>t) return false;
         while (n--) {
-            due_[head_]=t+execution::refill;
+            due_[head_]=t+cooldown;
             head_=(head_+1)%execution::tokens;
         }
         return true;

@@ -37,7 +37,6 @@ struct Session {
         execution::position_cap=execution::capital=args.num("--capital",1000000,100000000,1)*unit;
         execution::interval=std::chrono::microseconds(args.num("--interval-us",0,1000000));
         execution::tokens=args.num("--factor",1,100,1)*safety::single;
-        if (execution::tokens!=safety::single) execution::refill+=10ms;
         execution::priority=args.num("--priority",1,1);
         execution::merge=args.num("--merge",1,1);
         args.finish();
@@ -301,7 +300,7 @@ int main(int argc,char** argv) try {
     char folder[]="session-XXXXXX";
     if (!::mkdtemp(folder)) throw ApiError("create session directory");
     std::cout<<"SESSION "<<folder<<" tokens="<<execution::tokens
-             <<" refill_ms="<<execution::refill.count()<<std::endl;
+             <<" refill_ms="<<Tokens::cooldown.count()<<std::endl;
     std::filesystem::current_path(folder);
     if (session.load.mode=="read") execute<false>(session,products);
     else execute<true>(session,products);

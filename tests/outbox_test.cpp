@@ -114,6 +114,7 @@ int main() {
     Tokens bucket;
     auto now=Clock::now();
     CHECK(bucket.take(20,now) && bucket.take(20,now) && bucket.take(20,now));
-    CHECK(!bucket.take(1,now+1999ms) && bucket.take(1,now+2s));
+    CHECK(!bucket.take(1,now+2s) && !bucket.take(1,now+2010ms-1ns));
+    CHECK(bucket.take(1,now+2010ms));
     for (unsigned i=0;i<3;++i) router(i);
 }

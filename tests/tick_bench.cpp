@@ -52,7 +52,11 @@ int main(int argc,char** argv) {
     auto rules=fixtures::filters(m.venue);
     ClientId id(fixtures::id);
     LatencyLog log(repetitions);
-    Fixed hash=0;
+    std::uint64_t hash=1469598103934665603ULL;
+    auto digest=[&](const auto& order) {
+        for (auto field:{std::uint64_t(order.price),std::uint64_t(order.side),std::uint64_t(order.size)})
+            hash=(hash^field)*1099511628211ULL;
+    };
     rules.inst_id_code=1234;
     RunStop stop{};
     auto metrics=std::make_unique<strategy::Metrics>();
@@ -68,12 +72,12 @@ int main(int argc,char** argv) {
             auto out=engine.d.intents.values();
             if (out.size()!=1 || engine.failed || metrics->rejected) std::abort();
             log.add({start,q.received,engine.decision,{}});
-            hash+=out.front().child.size;
+            digest(out.front().child);
         } else {
             auto order=sample_order(m,rules,q,id);
             auto decision=Clock::now();
             log.add({start,q.received,decision,{}});
-            hash+=order.size;
+            digest(order);
         }
     };
     for (int i=0;i<1024;++i) measure();

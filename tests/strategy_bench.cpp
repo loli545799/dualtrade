@@ -69,8 +69,12 @@ void depth(const std::string& path,bool five,unsigned rounds) {
             bytes.add(msg.size());
             for (auto side:{Side::buy,Side::sell}) {
                 auto levels=book.levels(side);
-                for (auto l:levels.first(std::min<std::size_t>(5,levels.size())))
-                    hash=(hash^std::uint64_t(l.price+l.size))*1099511628211ULL;
+                hash=(hash^std::uint64_t(side))*1099511628211ULL;
+                for (auto l:levels.first(std::min<std::size_t>(5,levels.size()))) {
+                    hash=(hash^std::uint64_t(l.price))*1099511628211ULL;
+                    hash=(hash^std::uint64_t(l.size))*1099511628211ULL;
+                    hash=(hash^std::uint64_t(l.orders))*1099511628211ULL;
+                }
             }
         }
     });
@@ -99,7 +103,10 @@ void feature(const std::string& path,unsigned levels,unsigned rounds,unsigned mo
             if (event==BookEvent::heartbeat) continue;
             d.deliver(event,t,stats.get(),u.bids.size()+u.asks.size());
             stats->contention.depth.add(nanos(Clock::now()-t));
-            hash=(hash^std::uint64_t(d.strategy.bid-d.strategy.ask))*1099511628211ULL;
+            for (auto side:{d.strategy.bid,d.strategy.ask}) {
+                hash=(hash^std::uint64_t(side))*1099511628211ULL;
+                hash=(hash^std::uint64_t(side>>64))*1099511628211ULL;
+            }
         }
     });
     if (alloc.calls) std::abort();

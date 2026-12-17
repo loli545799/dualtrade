@@ -17,8 +17,8 @@ struct Burst {
     WsOrderCodec codec;
     WsWriteQueue writes{17};
     std::array<Sample,16> stamps{};
-    unsigned head{},count{},early{},calls{};
-    bool initiating{},batch{};
+    unsigned head{},count{},calls{};
+    bool batch{};
     unsigned issued{};
     Outbox queue;
     explicit Burst(Stream& s):wire(s),codec(Market(Venue::okx_spot),Rules{.inst_id_code=1234}) {}
@@ -32,11 +32,9 @@ struct Burst {
             } else codec.encode(msg,Action::place,rows.front().order,1700000000000);
         });
         queue.pop(issued);
-        initiating=true;
         auto complete=[this](auto ec,std::size_t) {
             auto t3=Clock::now();
             if (ec) std::abort();
-            if (initiating) ++early;
             for (unsigned i=0;i<issued;++i) stamps[head++].done=t3;
             writes.complete(t3);
             if (queue.size()) send();
@@ -44,7 +42,6 @@ struct Burst {
         wire.async_write(asio::buffer(writes.front()),complete);
         auto t2c=Clock::now();
         for (unsigned i=0;i<issued;++i) stamps[head+i].initiated=t2c;
-        initiating=false;
     }
     void submit(unsigned n) {
         head=count=0;
@@ -126,5 +123,5 @@ int main(int argc,char** argv) {
             done[i].print(std::cout,key,"t2c-t3");
         }
     }
-    std::cout<<"WRITES count="<<burst.calls<<" inline="<<burst.early<<" orders="<<peer.get()<<'\n';
+    std::cout<<"WRITES count="<<burst.calls<<" orders="<<peer.get()<<'\n';
 }

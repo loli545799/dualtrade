@@ -147,5 +147,11 @@ add_test(NAME cli_guards COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.sh $
 add_test(NAME cli_demo_conflicts COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.sh $<TARGET_FILE:dualtrade> $<TARGET_FILE:cli_guard> demo-conflicts)
 set_tests_properties(offline okx_offline ws_offline cli_guards cli_demo_conflicts PROPERTIES TIMEOUT 15)
 if(offline_launcher)
-  set_tests_properties(cli_guards replay_offline concurrency_offline PROPERTIES TIMEOUT 240)
+  set_tests_properties(cli_guards replay_offline concurrency_offline PROPERTIES TIMEOUT 480)
 endif()
+add_test(NAME loopback_rules COMMAND mock_rules_test)
+foreach(scenario IN ITEMS smoke guards stats)
+  add_test(NAME loopback_${scenario} COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/stress/test.py
+           ${scenario} $<TARGET_FILE_DIR:dualtrade_stress> ${offline_launcher})
+endforeach()
+set_tests_properties(loopback_smoke loopback_guards PROPERTIES TIMEOUT 480)

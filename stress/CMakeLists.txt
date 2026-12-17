@@ -5,6 +5,9 @@ target_link_libraries(capture_public PRIVATE network)
 add_executable(mock_exchange mock_exchange.cpp rest.cpp)
 target_include_directories(mock_exchange PRIVATE ../src)
 target_link_libraries(mock_exchange PRIVATE trading OpenSSL::SSL)
+add_executable(mock_rules_test venue_test.cpp rest.cpp)
+target_include_directories(mock_rules_test PRIVATE ../src)
+target_link_libraries(mock_rules_test PRIVATE trading)
 
 # Build every policy-dependent translation unit again. No object sharing,
 # public network transport, CLI entry points, or credential loaders.

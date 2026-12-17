@@ -45,6 +45,7 @@ public:
             std::osyncstream out(std::cout);
             out<<"MINUTE worker="<<worker<<" minute="<<row.number<<' ';
             row.data.print(out,"ALL","t0-t2");
+            out<<std::flush;
             row.data={};
             head_.store(++done,std::memory_order_release);
         }

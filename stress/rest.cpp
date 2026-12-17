@@ -13,10 +13,12 @@ std::string VenueModel::rest(View path,View body) {
     if (path=="/api/v5/trade/cancel-order") {
         auto arg=json::parse(body);
         auto o=find(text(arg,"clOrdId"));
-        if (o && o->state!=State::rejected) {
-            auto& p=products[o->symbol];
-            if (auto code=limit(o->symbol,true,1))
+        for (unsigned s=0;s<products.size();++s) {
+            auto& p=products[s];
+            if (p.market.symbol!=text(arg,"instId")) continue;
+            if (auto code=limit(s,true,1))
                 return R"({"data":[],"code":")"+std::to_string(code)+"\"}";
+            if (!o || o->symbol!=s || o->state==State::rejected) break;
             if (o->state==State::live) p.finish(*o,0);
             return ok(R"({"sCode":"0","ordId":"1","clOrdId":")"+std::string(o->id)+"\"}");
         }

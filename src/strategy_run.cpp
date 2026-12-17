@@ -4,6 +4,7 @@
 #include "strategy_private.hpp"
 #include "affinity.hpp"
 #include "control.hpp"
+#include "books5.hpp"
 #include <csignal>
 #include "okx_group.hpp"
 #include <iostream>
@@ -52,7 +53,8 @@ template<Strategy S,class Port> struct Feed {
     net::Group sockets;
     Port port;
     Engine<S,Port> engine;
-    Twin<Quote> bbo;
+    Twin<Quote> bbo,five;
+    bool shallow;
     Twin<BookPacket,16> books;
     Twin<Trade> prints;
     BookPacket packet{};
@@ -69,7 +71,8 @@ template<Strategy S,class Port> struct Feed {
     Feed(net::Context& ctx,const Market& m,Rules r,const Options& o,Session& shared,
          profile::FrameWindow& prior,Metrics& stats,PrivateSetup setup)
         :market(m),session(shared),window(prior),sockets(ctx,m),port(make_port(m,r,o,setup,sockets)),
-         engine(m,r,o.params,port,stats,shared.kill),bbo(o.lanes.sources),
+         engine(m,r,o.params,port,stats,shared.kill),bbo(o.lanes.sources),five(o.lanes.sources),
+         shallow(depth && !Port::paper && o.params.levels<=5 && !o.full_depth),
          books(depth ? o.lanes.sources : 1),prints(trades ? o.lanes.sources : 1),
          tape{TradeTape(m),TradeTape(m)} {
         if constexpr (demo) {
@@ -78,7 +81,7 @@ template<Strategy S,class Port> struct Feed {
         }
         for (unsigned i=0;i<o.lanes.sources;++i) {
             add(i,0,m.ws_path(),m.subscription());
-            if constexpr (depth) add(i,1,m.ws_path(),net::subscribe(m,"books"));
+            if constexpr (depth) add(i,1,m.ws_path(),net::subscribe(m,shallow ? "books5" : "books"));
             if constexpr (trades) add(i,2,"/ws/v5/business",net::subscribe(m,"trades-all"));
         }
         sockets.after_stop=[this](auto error){if (error) session.abort=true;};
@@ -123,10 +126,9 @@ template<Strategy S,class Port> struct Feed {
         return result;
     }
     WireStatus book(unsigned i,std::string_view msg,Time t0) {
-        auto result=decode_book(market,msg,packet,t0);
+        auto result=shallow ? scan::five(market,msg,packet,t0) : decode_book(market,msg,packet,t0);
         if (result!=WireStatus::ok) return result;
-        auto merged=books.accept(i,packet.next,packet.snapshot ? std::nullopt :
-            std::optional<std::uint64_t>(packet.prev),packet.snapshot,t0,packet,[&](const BookPacket& p,Time read) {
+        auto consume=[&](const BookPacket& p,Time read) {
                 engine.tape.levels(p.view(market));
                 auto event=engine.d.book.try_levels(p.view(market));
                 if (event==BookEvent::gap || event==BookEvent::malformed) return false;
@@ -141,7 +143,16 @@ template<Strategy S,class Port> struct Feed {
                     stats.bytes.add(msg.size());
                 }
                 return true;
+        };
+        Merge merged;
+        if (shallow) {
+            Quote stamp{};
+            stamp.exchange_ms=packet.ts;
+            merged=five.accept(i,packet.next,{},false,t0,stamp,[&](const Quote&,Time read){
+                return consume(packet,read);
             });
+        } else merged=books.accept(i,packet.next,packet.snapshot ? std::nullopt :
+            std::optional<std::uint64_t>(packet.prev),packet.snapshot,t0,packet,consume);
         return merged==Merge::more ? result : WireStatus::gap;
     }
     WireStatus trade(unsigned i,std::string_view msg,Time) {
@@ -291,6 +302,8 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                            <<" avg="<<format(e.d.position.average)<<" realized="<<signed_format(e.d.position.realized)
                            <<" fees="<<signed_format(e.d.position.quote_fees)<<" active="<<e.d.active<<'\n';
                     }
+                    out<<"CHANNEL "<<f->market.symbol<<" depth="<<(F::depth ? (f->shallow ? "books5":"books"):"off")
+                       <<" trades="<<F::trades<<" levels="<<o.params.levels<<'\n';
                     e.metrics.print(out,f->market.symbol);
                     if constexpr (F::demo) f->port.compare(e.d.position,out);
                     if (e.failed || e.d.active) throw ApiError("strategy failure or unresolved exposure");

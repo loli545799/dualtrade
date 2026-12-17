@@ -1,5 +1,6 @@
 #include "strategy_engine.hpp"
 #include "fixtures.hpp"
+#include "books5.hpp"
 #include "count_allocations.hpp"
 using namespace dt;
 using namespace dt::strategy;
@@ -24,6 +25,57 @@ std::vector<Owned> read(const std::string& path) {
         if (row.tag==Tag::end && !frames.empty()) return frames;
     }
     throw ApiError("expected one complete BTC swap recording");
+}
+void depth(const std::string& path,bool five,unsigned rounds) {
+    auto frames=read(path);
+    Market m(Venue::okx_swap);
+    DepthBook source(m),book(m);
+    std::vector<std::string> messages;
+    auto rows=[](std::span<const Level> input) {
+        std::string text="[";
+        for (auto l:input) {
+            if (text.size()>1) text+=',';
+            text+=R"([")"+format(l.price)+R"(",")"+format(l.size)+R"(","0",")"+std::to_string(l.orders)+R"("])";
+        }
+        return text+"]";
+    };
+    for (auto& frame:frames) {
+        auto update=frame.view(m);
+        auto event=source.apply_levels(update);
+        if (event==BookEvent::heartbeat) continue;
+        auto top=[&](Side s){auto levels=source.levels(s);return levels.first(std::min<std::size_t>(levels.size(),5));};
+        auto msg=std::string(R"({"arg":{"channel":")")+(five ? "books5":"books")+R"(","instId":"BTC-USDT-SWAP"},)";
+        if (!five) msg+=std::string(R"("action":")")+(update.snapshot ? "snapshot":"update")+R"(",)";
+        msg+=R"("data":[{"ts":")"+std::to_string(update.timestamp)+R"(","seqId":)"+std::to_string(update.next);
+        if (!five) msg+=R"(,"prevSeqId":)"+std::to_string(update.previous);
+        msg+=R"(,"bids":)"+rows(five ? top(Side::buy) : update.bids);
+        msg+=R"(,"asks":)"+rows(five ? top(Side::sell) : update.asks)+"}]}";
+        messages.push_back(std::move(msg));
+    }
+    profile::Histogram<> handler,bytes;
+    std::uint64_t hash{};
+    Count alloc;
+    BookPacket packet{};
+    count(alloc,[&]{
+        for (unsigned round=0;round<rounds;++round) for (const auto& msg:messages) {
+            auto t=Clock::now();
+            auto code=five ? scan::five(m,msg,packet,t) : decode_book(m,msg,packet,t);
+            if (code!=WireStatus::ok) std::abort();
+            auto event=book.try_levels(packet.view(m));
+            if (event!=BookEvent::snapshot && event!=BookEvent::change) std::abort();
+            handler.add(nanos(Clock::now()-t));
+            bytes.add(msg.size());
+            for (auto side:{Side::buy,Side::sell}) {
+                auto levels=book.levels(side);
+                for (auto l:levels.first(std::min<std::size_t>(5,levels.size())))
+                    hash=(hash^std::uint64_t(l.price+l.size))*1099511628211ULL;
+            }
+        }
+    });
+    if (alloc.calls) std::abort();
+    handler.print(std::cout,"ALL","depth-handler");
+    bytes.print(std::cout,"ALL","depth-bytes");
+    std::cout<<"DEPTH five="<<five<<" hash="<<hash<<" allocations="<<alloc.calls<<'\n';
 }
 void feature(const std::string& path,unsigned levels,unsigned rounds) {
     auto frames=read(path);
@@ -92,5 +144,6 @@ void cold(unsigned sleep_ms,unsigned n) {
 int main(int argc,char** argv) {
     if (argc==4 && std::string_view(argv[1])=="cold") cold(std::stoul(argv[2]),std::stoul(argv[3]));
     else if (argc==5 && std::string_view(argv[1])=="book") feature(argv[2],std::stoul(argv[3]),std::stoul(argv[4]));
+    else if (argc==5 && std::string_view(argv[1])=="depth") depth(argv[2],std::stoul(argv[3]),std::stoul(argv[4]));
     else return 2;
 }

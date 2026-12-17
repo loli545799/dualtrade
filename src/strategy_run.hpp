@@ -6,7 +6,7 @@ struct Options {
     MultiOptions lanes;
     Parameters params;
     std::string strategy,record;
-    bool paper{},control{};
+    bool paper{},control{},full_depth{};
     unsigned warm_us{};
 };
 void replay(const std::string&,std::string_view,std::ostream&);

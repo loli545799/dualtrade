@@ -91,8 +91,28 @@ int main(int argc,char** argv) {
     CHECK(!stop);
     command();
     CHECK(port.sends==2);
+    port.live=false;
+    e.tick(t);
+    e.intent({Operation::cancel,2,{},{}});
+    CHECK(port.cancels==2);
+    ++port.gen;
+    port.live=true;
+    e.tick(t);
+    e.tick(t);
+    CHECK(port.cancels==3);
     command();
     CHECK(port.cancels==3 && e.parents.find(8)->phase==Phase::canceling);
+    port.live=false;
+    ++port.gen;
+    port.entry.report.state=State::canceled;
+    port.entry.update_ms=12345;
+    port.live=true;
+    e.collect();
+    CHECK(!e.d.active && e.tail==2 && std::get<ExecEvent>(e.pending[0]).exchange_ms==12345);
+    e.tick(t);
+    CHECK(port.cancels==3);
+    e.cancel(2);
+    CHECK(e.tail==1 && std::get<ExecEvent>(e.pending[0]).local);
     for (auto invalid:{"stop now","BTC set x=z","BTC submit 1 twap buy 0 1 3 2 0","unknown"})
         CHECK(!parse_command(invalid));
     // Exercise the real line reader and executor handoff without a socket.

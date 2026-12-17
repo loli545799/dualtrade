@@ -74,9 +74,8 @@ std::optional<bool> OrderManager::try_apply(const Order& o, Report next, std::in
     if (!valid_id(o.id)) return {};
     auto it = entries_.find(o.id);
     auto* old = it == entries_.end() ? nullptr : &it->second->entry;
-    if (old && old->order.size && o.size)
-        require(o.side == old->order.side && o.price == old->order.price && o.size == old->order.size,
-                "conflicting order details");
+    if (old && old->order.size && o.size &&
+        (o.side!=old->order.side || o.price!=old->order.price || o.size!=old->order.size)) return {};
     const Fixed size = old && old->order.size ? old->order.size : o.size;
     if (!(next.filled >= 0 && (!size || next.filled <= size))) return {};
     if (next.state == State::filled)

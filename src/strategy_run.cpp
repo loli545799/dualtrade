@@ -319,11 +319,15 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                                <<" side="<<(entry && entry->order.side==Side::sell ? "sell":"buy")
                                <<" filled="<<format(entry ? entry->report.filled : 0)
                                <<" avg="<<format(entry ? entry->report.average : 0)
-                               <<" fee="<<signed_format(entry ? entry->report.fee : 0)<<'\n';
+                               <<" fee="<<signed_format(entry ? entry->report.fee : 0)
+                               <<" fee_ccy="<<(entry && !entry->report.fee_ccy.empty() ?
+                                               entry->report.fee_ccy.c_str() : "-")<<'\n';
                         }
                         out<<"POSITION "<<f->market.symbol<<" net="<<signed_format(e.d.position.net)
                            <<" avg="<<format(e.d.position.average)<<" realized="<<signed_format(e.d.position.realized)
-                           <<" fees="<<signed_format(e.d.position.quote_fees)<<" active="<<e.d.active<<'\n';
+                           <<" fees="<<signed_format(e.d.position.quote_fees)
+                           <<" base_fees="<<signed_format(e.d.position.base_fees)
+                           <<" basis_known="<<e.d.position.basis_known<<" active="<<e.d.active<<'\n';
                     }
                     out<<"CHANNEL "<<f->market.symbol<<" depth="<<(F::depth ? (f->shallow ? "books5":"books"):"off")
                        <<" trades="<<F::trades<<" levels="<<o.params.levels<<'\n';

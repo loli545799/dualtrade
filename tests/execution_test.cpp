@@ -38,6 +38,9 @@ int main() {
         const auto& a=entry.report;
         CHECK(applied==1 && entry.order.parent==55 && a.trade_id=="9" && a.exchange_id=="88" &&
               a.fill_time==10 && a.fee==-100000 && a.fee_ccy=="USDT");
+        auto conflict=o;
+        conflict.side=Side::sell;
+        CHECK(!oms.try_apply(conflict,a,13));
         auto d=execution_delta({},a);
         CHECK(d && !d->derived && !execution_delta(a,a));
         PositionBook p;

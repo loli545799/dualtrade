@@ -77,7 +77,6 @@ void Parent::placed(Id id,const Plan& p) noexcept {
     price=p.order.price;
     slice=p.slice;
     ++children;
-    canceled_on=0;
 }
 bool Parent::update(Id id,const Report& previous,const Report& current) noexcept {
     if (!child || id!=child || terminal(previous.state) || current.filled<previous.filled ||
@@ -85,7 +84,9 @@ bool Parent::update(Id id,const Report& previous,const Report& current) noexcept
     auto delta=current.filled-previous.filled;
     if (delta) {
         auto d=execution_delta(previous,current);
-        if (!d || __builtin_add_overflow(fee,d->fee,&fee)) return false;
+        if (!d || (d->fee && !fee_ccy.empty() && fee_ccy!=current.fee_ccy) ||
+            __builtin_add_overflow(fee,d->fee,&fee)) return false;
+        if (d->fee) fee_ccy=current.fee_ccy;
         value+=d->value;
         filled+=delta;
         working-=delta;
@@ -104,7 +105,8 @@ void Parent::print(std::ostream& out,std::string_view symbol) const {
     out<<"PARENT "<<symbol<<" id="<<request.id<<" algo="<<(request.algo==Algorithm::twap ? "twap":"iceberg")
        <<" side="<<(request.side==Side::buy ? "buy":"sell")<<" quantity="<<format(request.quantity)
        <<" filled="<<format(filled)<<" avg="<<format(event(ParentKind::done).average)
-       <<" fee="<<signed_format(fee)<<" children="<<children<<" cancels="<<cancels
+       <<" fee="<<signed_format(fee)<<" fee_ccy="<<(fee_ccy.empty() ? "-" : fee_ccy.c_str())
+       <<" children="<<children<<" cancels="<<cancels
        <<" working="<<format(working)<<" status="<<reasons[phase==Phase::done ? unsigned(reason) : 0]<<'\n';
 }
 } // namespace dt::strategy

@@ -15,9 +15,9 @@ struct Parent {
     Id child{};
     Fixed filled{},working{},fee{},price{};
     __int128_t value{};
-    unsigned children{},cancels{},slice{},attempted{};
+    unsigned children{},cancels{},slice{};
     Time retry{};
-    std::uint64_t canceled_on{};
+    boost::static_string<20> fee_ccy{};
 
     ParentEvent event(ParentKind kind) const noexcept;
     void stop(Reason) noexcept;

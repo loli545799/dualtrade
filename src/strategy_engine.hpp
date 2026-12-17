@@ -15,7 +15,12 @@ template<Strategy S,ExecutionPort P> struct Engine {
     std::array<Input,128> pending;
     unsigned head{},tail{};
     Id serial{};
-    struct Child {Order order; Report report{}; std::uint64_t canceled_on{};};
+    struct Child {
+        Order order;
+        Report report{};
+        std::uint64_t canceled_on{};
+        bool cancel_requested{};
+    };
     std::array<Child,safety::working> slots{};
     Engine(const Market& m,Rules r,Parameters p,P& output,Metrics& data,std::atomic<bool>& stop)
         :d(m,r,p),port(output),metrics(data),kill(stop) {}
@@ -107,7 +112,11 @@ template<Strategy S,ExecutionPort P> struct Engine {
     void cancel(Id id) noexcept {
         if constexpr (!P::shadow) for (unsigned i=0;i<d.active;++i) {
             auto& slot=slots[i];
-            if (d.working[i].id!=id || !port.connected() || slot.canceled_on==port.generation()) continue;
+            if (d.working[i].id!=id) continue;
+            // A direct cancel must survive a disconnect just like a parent
+            // cancellation. A terminal reconciliation removes the slot.
+            slot.cancel_requested=true;
+            if (!port.connected() || slot.canceled_on==port.generation()) return;
             slot.canceled_on=port.generation();
             auto result=port.cancel(slot.order);
             if (auto p=parents.find(slot.order.parent)) ++p->cancels;
@@ -116,9 +125,12 @@ template<Strategy S,ExecutionPort P> struct Engine {
                     0,0,slot.report.average,slot.report.fee,std::int64_t(result),0,false,result!=Block::unknown});
                 if (result==Block::unknown) recovering=true;
             }
+            return;
         }
+        defer(ExecEvent{ExecKind::cancel_reject,id,0,State::unknown,0,0,0,0,0,
+                        std::int64_t(Block::invalid),0,false,true});
     }
-    void report(unsigned i,const Report& current) noexcept {
+    void report(unsigned i,const Report& current,std::int64_t update_ms) noexcept {
         auto& s=slots[i];
         auto& w=d.working[i];
         if (s.report.filled>current.filled || (current.state==s.report.state && current.filled==s.report.filled)) return;
@@ -133,7 +145,8 @@ template<Strategy S,ExecutionPort P> struct Engine {
         auto kind=delta ? ExecKind::fill : current.state==State::rejected ? ExecKind::reject :
                   current.state==State::accepted ? ExecKind::ack : ExecKind::update;
         defer(ExecEvent{kind,w.id,w.parent,current.state,current.filled,delta ? delta->price : 0,
-            delta ? delta->size : 0,current.average,current.fee,code,current.fill_time,delta && delta->derived,false});
+            delta ? delta->size : 0,current.average,current.fee,code,
+            delta && current.fill_time ? current.fill_time : update_ms,delta && delta->derived,false});
         if (auto p=parents.find(w.parent)) {
             if (!p->update(w.id,s.report,current)) return fail();
             defer(p->event(p->phase==Phase::done ? ParentKind::done : ParentKind::progress));
@@ -158,7 +171,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
                                     r.average,r.fee,code,0,false,false});
             }
             auto* entry=port.find(slots[i-1].order.id);
-            if (entry) report(i-1,entry->report);
+            if (entry) report(i-1,entry->report,entry->update_ms);
         }
     }
     void intent(const Intent& item) noexcept {
@@ -197,8 +210,9 @@ template<Strategy S,ExecutionPort P> struct Engine {
             if (plan.action==Plan::cancel) cancel(p.child);
             else if (plan.action==Plan::place) place(plan,&p);
         }
-        if (halt || (d.params.cancel_on_stale && d.status.reason==Block::stale))
-            for (unsigned i=0;i<d.active;++i) cancel(d.working[i].id);
+        bool cancel_all=halt || (d.params.cancel_on_stale && d.status.reason==Block::stale);
+        for (unsigned i=0;i<d.active;++i)
+            if (cancel_all || slots[i].cancel_requested) cancel(d.working[i].id);
     }
     template<class T> void callback(const T& event,unsigned rows=0) noexcept {
         if (tape.recorder) tape.input(d,event,now);

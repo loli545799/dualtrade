@@ -1,4 +1,4 @@
-// The same driver is compiled against two source trees by hot_compare.py.
+// Use fixed inputs for callback, copy and wire-path timing.
 #include "dualtrade/ws_orders.hpp"
 #include "dualtrade/depth.hpp"
 #include "ws_fixture.hpp"

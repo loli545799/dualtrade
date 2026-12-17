@@ -5,7 +5,7 @@
 
 namespace {
 using namespace dt;
-// Retain the previous scan as a reproducible control, with the same copy cost.
+// The linear scan and the indexed lookup both copy the active orders.
 struct Scan {
     std::unordered_map<std::string, ManagedOrder> entries;
     std::vector<Order> active() const {

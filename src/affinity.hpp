@@ -51,7 +51,7 @@ inline std::vector<int> select_cpus(const cpu_set_t& mask,unsigned workers,
     return cpus;
 }
 inline std::vector<int> allowed_cpus(unsigned threads) {
-    // Preserve the original replay benchmark placement for comparisons.
+    // Replay uses the allowed CPU list in numeric order, including CPU 0.
     return select_cpus(affinity(),threads,{},false);
 }
 inline cpu_set_t helper_mask(cpu_set_t original,std::span<const int> workers) {

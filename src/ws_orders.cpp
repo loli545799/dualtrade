@@ -297,6 +297,24 @@ Block WsOrders::stage_at(Action action,const Order& o,const Quote& q,Clock::time
     return Block::none;
 }
 
+void WsOrders::reject_unsent(const Order& order,Block why) noexcept {
+    auto* entry=gateway_.orders_.find(order.id);
+    if (entry && entry->report.state==State::unknown) {
+        Report rejected{State::rejected,0};
+        rejected.local_rejection=why;
+        gateway_.orders_.try_apply(entry->order,rejected);
+    }
+}
+
+WsOrders::~WsOrders() {
+    // The next Engine::collect consumes these terminals and settles the holds.
+    while (staged_.size()) {
+        const auto& row=staged_.front();
+        if (row.action==Action::place) reject_unsent(row.order,Block::recovering);
+        staged_.pop(1);
+    }
+}
+
 void WsOrders::pump() {
     if (!ready() || !writes_.empty()) return;
     const auto exchange_now=now_ms()+gateway_.offset_;
@@ -305,13 +323,7 @@ void WsOrders::pump() {
         auto& entry=gateway_.orders_.at(row.order.id);
         if (row.action==Action::place && (stopping_ || (kill_ && kill_->load()) ||
             exchange_now>=row.expires)) {
-            // Nothing was published to Beast. A late callback cannot send
-            // this ID and no outside order can be canceled on its behalf.
-            if (entry.report.state==State::unknown) {
-                Report rejected{State::rejected,0};
-                rejected.local_rejection=exchange_now>=row.expires ? Block::stale : Block::risk;
-                gateway_.orders_.apply(entry.order,rejected);
-            }
+            reject_unsent(row.order,exchange_now>=row.expires ? Block::stale : Block::risk);
             staged_.pop(1);
         } else if (row.action==Action::cancel && terminal(entry.report.state)) staged_.pop(1);
         else break;
@@ -361,6 +373,9 @@ void WsOrders::pump() {
         pending_=requests;
     });
     if (trace_) for (const auto& row:rows) trace_->append(row);
+    // Single writer. Pop immediately before publish, which can enter Beast
+    // async_write synchronously. From here even a failed write is ambiguous:
+    // reconcile every published ID, never infer non-delivery from a lookup.
     staged_.pop(rows.size());
     publish(idle);
 }

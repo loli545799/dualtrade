@@ -3,6 +3,9 @@
 #include "dualtrade/runner.hpp"
 #include "ws_fixture.hpp"
 #include <thread>
+#include <filesystem>
+#include <unistd.h>
+#include "dualtrade/journal.hpp"
 #include <iostream>
 
 namespace dt {
@@ -37,14 +40,18 @@ struct Routed {
     RiskLane lane{risk};
     Tokens places,cancels;
     WsWriteQueue writes;
-    WsOrders ws{gateway,writes,[](bool){}};
+    std::optional<WsOrders> ws;
     Time admitted{};
     unsigned generation() const {return 1;}
-    bool connected() const {return true;}
+    bool connected() const {return bool(ws);}
     Routed() {
-        gateway.orders().reserve(32,8);
-        ws.schedule(places,cancels);
-        ws.receive(ws_fixture::subscribe(api.m),{});
+        gateway.orders().reserve(40,40);
+        open();
+    }
+    void open() {
+        ws.emplace(gateway,writes,[](bool){});
+        ws->schedule(places,cancels);
+        ws->receive(ws_fixture::subscribe(api.m),{});
     }
     ClientId key(unsigned n) {
         ClientId id(placeholder);
@@ -55,11 +62,11 @@ struct Routed {
     Block place(const Order& order,const Quote& q) {
         unsigned id=order.id.back()-'0'+1;
         if (!lane.admit(0,gross(order.price,order.size,rules.contract),admitted,id)) return Block::risk;
-        auto result=RiskProbe::place(ws,order,q,admitted);
+        auto result=RiskProbe::place(*ws,order,q,admitted);
         if (result!=Block::none) lane.settle(0,0,State::rejected,id);
         return result;
     }
-    Block cancel(const Order& order) {return ws.stage(Action::cancel,order,{}) ? Block::none : Block::risk;}
+    Block cancel(const Order& order) {return ws->stage(Action::cancel,order,{}) ? Block::none : Block::risk;}
     void settle(const Order& order,const Report& report) {
         lane.settle(0,0,report.state,order.id.back()-'0'+1);
     }
@@ -99,12 +106,12 @@ void staging(std::string_view test) {
         CHECK(!port.lane.admit(1,unit,s.t+200ms-1ns,10));
         auto early=first;
         early.id=port.key(6);
-        CHECK(RiskProbe::place(port.ws,early,q,s.t+200ms-1ns)==Block::risk);
-        CHECK(RiskProbe::place(port.ws,first,q,s.t+200ms)==Block::invalid);
+        CHECK(RiskProbe::place(*port.ws,early,q,s.t+200ms-1ns)==Block::risk);
+        CHECK(RiskProbe::place(*port.ws,first,q,s.t+200ms)==Block::invalid);
         s.t+=200ms;
         port.admitted=s.t;
         auto& p=s.start();
-        CHECK(p.phase==Phase::working && p.child && port.ws.waiting()==2);
+        CHECK(p.phase==Phase::working && p.child && port.ws->waiting()==2);
     } else if (test=="exchange_time") {
         e.d.quote.exchange_ms=now_ms()-3000;
         auto& p=s.start();
@@ -116,9 +123,9 @@ void staging(std::string_view test) {
         CHECK(p.child && p.phase==Phase::working);
     } else {
         auto& p=s.start();
-        CHECK(port.ws.waiting()==1);
+        CHECK(port.ws->waiting()==1);
         std::this_thread::sleep_for(1550ms);
-        port.ws.pump();
+        port.ws->pump();
         port.admitted=Clock::now();
         e.tick(port.admitted);
         CHECK(p.phase==Phase::working && !p.child && !port.risk.charged());
@@ -193,6 +200,76 @@ void timer(std::string_view test) {
     e.tick(t+500ms);
     CHECK(a.fired==(a.cancel ? 1u : 2u) && e.d.timer==Time::max());
 }
+void drop(bool published) {
+    Routed port;
+    Scenario s(port.api.m,port.rules,port);
+    auto& e=s.e;
+    auto path=std::filesystem::temp_directory_path()/("orders-"+std::to_string(getpid()));
+    Journal log(port.api.m,path.string());
+    for (unsigned i=0;i<3;++i) {
+        port.admitted=s.t+200ms*i;
+        e.tick(port.admitted);
+        log.record(std::string(port.key(i)),"reserved");
+        e.intent({Operation::place,0,{Side::buy,s.q.bid,unit/10,OrderType::post_only},{}});
+        if (!i && published) port.ws->pump();
+    }
+    CHECK(e.d.active==3 && port.ws->waiting()==(published ? 2u : 3u));
+    port.ws.reset();
+    e.tick(s.t+600ms);
+    CHECK(e.d.active==unsigned(published) && port.risk.charged()==(published ? 10*unit : 0));
+    for (unsigned i=unsigned(published);i<3;++i) {
+        auto& r=port.find(port.key(i))->report;
+        CHECK(r.state==State::rejected);
+        log.record(std::string(port.key(i)),name(r.state),r.filled);
+    }
+    CHECK(log.unresolved().size()==unsigned(published));
+    std::filesystem::remove(path);
+    RecoveryGate gate(port.gateway);
+    port.open();
+    auto batch=gate.subscribed();
+    batch.pending={200,R"({"code":"0","data":[]})"};
+    CHECK(batch.active.size()==unsigned(published));
+    if (published) {
+        batch.replies.push_back({200,R"({"code":"51603","data":[]})"});
+        bool threw=false;
+        try {gate.complete(batch);} catch (const std::exception&) {threw=true;}
+        CHECK(threw && !gate.ready() && port.find(port.key(0))->report.state==State::unknown);
+    } else {
+        CHECK(gate.complete(batch) && gate.ready());
+        CHECK(e.d.strategy.n==3);
+        for (unsigned i=0;i<3;++i) {
+            auto ev=e.d.strategy.exec[i];
+            CHECK(ev.local && ev.code==std::int64_t(Block::recovering));
+        }
+        port.admitted=s.t+800ms;
+        e.tick(port.admitted);
+        e.intent({Operation::place,0,{Side::buy,s.q.bid,unit/10,OrderType::post_only},{}});
+        CHECK(e.d.active==1 && e.serial==4);
+    }
+}
+
+void cancel_full() {
+    Routed port;
+    Scenario s(port.api.m,port.rules,port);
+    port.admitted=s.t;
+    auto& p=s.start();
+    for (int i=0;i<31;++i) {
+        auto id=fixtures::id;
+        id.replace(24,2,std::to_string(i+10));
+        Order o{id,Side::buy,100*unit,unit};
+        port.gateway.orders().apply(o,{State::live,0});
+        CHECK(port.ws->stage(Action::cancel,o,{}));
+    }
+    CHECK(port.ws->waiting()==32);
+    s.e.cancel(p.child);
+    CHECK(p.cancels==0);
+    port.ws->pump();
+    auto size=port.ws->waiting();
+    CHECK(size<32);
+    s.e.tick(s.t+1ms);
+    s.e.tick(s.t+2ms);
+    CHECK(p.cancels==1 && port.ws->waiting()==size+1);
+}
 } // namespace
 
 int main(int argc,char** argv) try {
@@ -200,6 +277,8 @@ int main(int argc,char** argv) try {
     std::string_view test=argv[1];
     if (test=="admission" || test=="expiry" || test=="exchange_time") staging(test);
     else if (test.starts_with("timer_")) timer(test);
+    else if (test.starts_with("drop_")) drop(test=="drop_published");
+    else if (test=="cancel_full") cancel_full();
     else matching(test);
     std::cout<<"PASS "<<test<<'\n';
 } catch (const std::exception& e) {

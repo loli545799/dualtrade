@@ -15,10 +15,11 @@ template<Strategy S,ExecutionPort P> struct Engine {
     std::array<Input,128> pending;
     unsigned head{},tail{};
     Id serial{};
+    std::uint64_t ticks{};
     struct Child {
         Order order;
         Report report{};
-        std::uint64_t canceled_on{};
+        std::uint64_t canceled_on{},retry_tick{};
         bool cancel_requested{};
     };
     std::array<Child,safety::working> slots{};
@@ -118,10 +119,13 @@ template<Strategy S,ExecutionPort P> struct Engine {
             // A direct cancel must survive a disconnect just like a parent
             // cancellation. A terminal reconciliation removes the slot.
             slot.cancel_requested=true;
-            if (!port.connected() || slot.canceled_on==port.generation()) return;
-            slot.canceled_on=port.generation();
+            if (!port.connected() || slot.canceled_on==port.generation() || ticks<slot.retry_tick) return;
+            auto generation=port.generation();
             auto result=port.cancel(slot.order);
-            if (auto p=parents.find(slot.order.parent)) ++p->cancels;
+            if (result==Block::none || result==Block::unknown) {
+                slot.canceled_on=generation;
+                if (auto p=parents.find(slot.order.parent)) ++p->cancels;
+            } else slot.retry_tick=ticks+1;
             if (result!=Block::none) {
                 defer(ExecEvent{ExecKind::cancel_reject,id,slot.order.parent,slot.report.state,slot.report.filled,
                     0,0,slot.report.average,slot.report.fee,std::int64_t(result),0,false,result!=Block::unknown});
@@ -249,6 +253,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
         tick(now);
     }
     void tick(Time t) noexcept {
+        ++ticks;
         now=t;
         refresh();
         collect();

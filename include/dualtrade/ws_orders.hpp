@@ -129,6 +129,7 @@ class WsOrders {
         Action action=Action::cancel;
     } batch_;
     Outbox staged_;
+    void reject_unsent(const Order&,Block) noexcept;
     Tokens* place_tokens_{},*cancel_tokens_{};
     WriteTrace* trace_{};
     const std::atomic<bool>* kill_{};
@@ -145,6 +146,7 @@ public:
     WsOrders(Gateway&, std::function<void(std::string)>);
     // The queue must outlive the router. Notify gets true on idle -> busy.
     WsOrders(Gateway&, WsWriteQueue&, std::function<void(bool)> notify);
+    ~WsOrders();
     WsOrders(const WsOrders&) = delete;
     WsOrders& operator=(const WsOrders&) = delete;
     bool ready() const { return subscribed_; }

@@ -83,6 +83,7 @@ OkxWsPort::OkxWsPort(const Market& m,Rules r,PrivateSetup setup,okstream::Group&
     ids_=journal_.reserve(pool);
 }
 OkxWsPort::~OkxWsPort() {
+    router_.reset();
     if (!recorded_) try {record();} catch (...) {
         std::osyncstream(std::cerr)<<"UNRESOLVED "<<market_.symbol<<" journal append failed\n";
     }

@@ -78,8 +78,9 @@ int main(int argc,char** argv) try {
             group.add(ch==3 ? "/ws/v5/business" : "/ws/v5/public",ws::subscribe(m,std::string(channels[ch])),
                 [&,symbol,ch,source](std::string_view raw,auto at) {
                     if (!sink.push(at,symbol,ch,source,raw)) return ws::Flow::gap;
-                    if (raw.find("\"event\":\"error\"")!=raw.npos ||
-                        raw.find("\"event\":\"notice\"")!=raw.npos) return ws::Flow::malformed;
+                    // Administrative notices (e.g. 64010 port migration) are
+                    // recorded verbatim. Never retry subscription errors.
+                    if (raw.find("\"event\":\"error\"")!=raw.npos) return ws::Flow::malformed;
                     if (raw.find("\"data\"")!=raw.npos) {
                         ready[(source*8+symbol)*4+ch]=true;
                         if (measuring) ++counts[ch];

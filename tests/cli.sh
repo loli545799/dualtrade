@@ -96,3 +96,11 @@ denied 'count' multi okx-swap BTC 1 --seconds 0 --shadow
 denied 'missing --seconds' multi okx-spot BTC 1 --shadow --seconds
 denied 'duplicate --live-data' probe all --live-data --live-data
 denied '--live-data is public only' markets --live-data
+for modes in '' '--shadow --paper' '--paper --submit-demo' '--shadow --submit-demo' \
+             '--submit-demo --live-data' '--live-data --submit-demo' '--submit-demo --paper --shadow'; do
+    read -r -a flags <<<"$modes"
+    denied 'select one isolated execution mode' run okx-swap BTC --strategy sample "${flags[@]}"
+done
+denied 'duplicate run option' run okx-spot BTC --shadow --shadow --strategy sample
+denied 'missing DT_OKX_DEMO_KEY' run okx-spot BTC --strategy sample --submit-demo
+denied 'unknown strategy' run okx-spot BTC --strategy missing --shadow --live-data

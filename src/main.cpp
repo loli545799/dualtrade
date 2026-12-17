@@ -2,6 +2,7 @@
 #include "dualtrade/matching.hpp"
 #include "dualtrade/journal.hpp"
 #include "sessions.hpp"
+#include "strategy_run.hpp"
 #include "affinity.hpp"
 #include "dualtrade/runner.hpp"
 #include <algorithm>
@@ -304,6 +305,77 @@ int main(int argc, char** argv) try {
             if (arg=="--shadow") shadow=true;
             argv[keep++]=argv[i];
         }
+    }
+    if (cmd=="run") {
+        strategy::Options o;
+        o.lanes.seconds=60;
+        o.lanes.shadow=shadow;
+        argc=keep;
+        if (argc<5) throw std::invalid_argument("run MARKET SYMBOLS --strategy NAME MODE");
+        require_session(argv[2],"ws-cycle");
+        std::vector<std::string_view> used;
+        for (int i=4;i<argc;++i) {
+            std::string_view key=argv[i];
+            auto value=[&]() -> std::string_view {
+                if (++i==argc) throw std::invalid_argument("missing run value");
+                return argv[i];
+            };
+            if (key=="--param") {
+                auto kv=value();
+                auto eq=kv.find('=');
+                if (eq==kv.npos || !eq) throw std::invalid_argument("expected key=value");
+                key=kv.substr(0,eq);
+                auto v=kv.substr(eq+1);
+                auto flag=[&]{
+                    if (v!="1" && v!="0") throw std::invalid_argument("expected 0 or 1");
+                    return v=="1";
+                };
+                auto& p=o.params;
+                if (key=="levels") p.levels=count_arg(v);
+                else if (key=="budget_ns") p.budget_ns=count_arg(v);
+                else if (key=="pool") p.pool=count_arg(v);
+                else if (key=="qty") p.quantity=decimal(v);
+                else if (key=="limit") p.limit=decimal(v);
+                else if (key=="display") p.display=decimal(v);
+                else if (key=="duration_ms") p.duration_ms=count_arg(v);
+                else if (key=="slices") p.slices=count_arg(v);
+                else if (key=="ticks") p.ticks=count_arg(v);
+                else if (key=="side" && (v=="buy" || v=="sell")) p.side=v=="buy" ? Side::buy : Side::sell;
+                else if (key=="algo" && (v=="twap" || v=="iceberg"))
+                    p.algo=v=="twap" ? strategy::Algorithm::twap : strategy::Algorithm::iceberg;
+                else if (key=="sweep") p.sweep=flag();
+                else if (key=="cancel_on_stale") p.cancel_on_stale=flag();
+                else throw std::invalid_argument("unknown strategy parameter");
+            } else if (key=="--strategy") o.strategy=value();
+            else if (key=="--paper") o.paper=true;
+            else if (key=="--shadow" || key=="--submit-demo") {}
+            else if (key=="--workers") o.lanes.workers=count_arg(value());
+            else if (key=="--cpus") o.lanes.cpus=cpu_list(value());
+            else if (key=="--seconds") o.lanes.seconds=count_arg(value());
+            else if (key=="--dual") o.lanes.sources=2;
+            else throw std::invalid_argument("unknown run option");
+            if (std::find(used.begin(),used.end(),key)!=used.end()) throw std::invalid_argument("duplicate run option");
+            used.push_back(key);
+        }
+        if (int(shadow)+o.paper+request_demo!=1 || (request_demo && live))
+            throw std::invalid_argument("select one isolated execution mode");
+        if (o.strategy.empty() || o.params.levels>DepthBook::capacity || o.params.pool>safety::pool ||
+            o.params.slices>safety::children) throw std::invalid_argument("invalid strategy options");
+        std::vector<Symbol> symbols;
+        std::string_view bases=argv[3];
+        for (;;) {
+            auto base=bases.substr(0,bases.find(','));
+            auto m=Exchanges::make(argv[2],std::string(base));
+            symbols.push_back({live ? m.public_feed() : m});
+            if (symbols.size()>max_symbols) throw std::invalid_argument("too many symbols");
+            if (bases.size()==base.size()) break;
+            bases.remove_prefix(base.size()+1);
+        }
+        if (request_demo) {
+            auto keys=credentials(symbols.front().market);
+            strategy::run(symbols,o,&keys);
+        } else strategy::run(symbols,o,nullptr);
+        return 0;
     }
     if (shadow && (request_demo || cmd!="multi"))
         throw std::invalid_argument("--shadow requires public multi");

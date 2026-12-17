@@ -1,0 +1,223 @@
+#pragma once
+#include "dispatch_strategy.hpp"
+#include <atomic>
+
+namespace dt::strategy {
+template<Strategy S,ExecutionPort P> struct Engine {
+    Dispatcher<S> d;
+    P& port;
+    Metrics& metrics;
+    std::atomic<bool>& kill;
+    Parents parents;
+    bool observing{},recovering{},stopping{},failed{};
+    Time now{},decision{},next{};
+    std::array<Input,128> pending;
+    unsigned head{},tail{};
+    Id serial{};
+    struct Child {Order order; Report report{}; std::uint64_t canceled_on{};};
+    std::array<Child,safety::working> slots{};
+    Engine(const Market& m,Rules r,Parameters p,P& output,Metrics& data,std::atomic<bool>& stop)
+        :d(m,r,p),port(output),metrics(data),kill(stop) {}
+
+    void fail() noexcept {failed=true;kill.store(true);}
+    void defer(auto e) noexcept {
+        if (tail==pending.size()) return fail();
+        pending[tail++]=e;
+    }
+    void refresh() noexcept {
+        auto why=stopping ? Block::stopping : recovering ? Block::recovering :
+            kill.load(std::memory_order_relaxed) ? Block::risk :
+            !d.quote.bid || now-d.quote.received>safety::stale ? Block::stale : Block::none;
+        if (d.status.reason!=why) {
+            d.status.reason=why;
+            defer(d.status);
+            if (why==Block::stale) defer(FeedStatus{Channel::bbo,Health::stale,now});
+            if (why==Block::none) defer(FeedStatus{Channel::bbo,Health::live,now});
+        }
+    }
+    Block check(const Order& o) const noexcept {
+        if (!d.status.ready()) return d.status.reason;
+        if (kill.load(std::memory_order_relaxed) || failed) return Block::risk;
+        if (order_error(d.market,o,d.rules,d.quote,now)) return Block::invalid;
+        if constexpr (!P::shadow) {
+            if (d.active>=slots.size() || serial>=d.params.pool) return Block::capacity;
+            if (now<next) return Block::risk;
+            using I=__int128_t;
+            I exposure=o.side==Side::buy ? I(d.position.net) : -I(d.position.net);
+            exposure+=o.size;
+            for (unsigned i=0;i<d.active;++i) {
+                const auto& w=d.working[i];
+                if (w.order.side==o.side) exposure+=w.order.size-w.filled;
+            }
+            I value;
+            if (exposure>0 && (__builtin_mul_overflow(exposure,I(std::max(o.price,d.quote.ask)),&value) ||
+                __builtin_mul_overflow(value,I(d.rules.contract),&value) ||
+                value>I(safety::position_cap)*unit*unit)) return Block::risk;
+        }
+        return Block::none;
+    }
+    void place(const Plan& plan,Parent* parent=nullptr) noexcept {
+        auto pid=parent ? parent->request.id : 0;
+        auto order=materialize(plan.order,placeholder,pid);
+        auto reason=check(order);
+        decision=Clock::now();
+        if (reason==Block::none) {
+            if constexpr (!P::shadow) order.id=port.key(serial);
+            reason=port.place(order,d.quote);
+        }
+        if (reason!=Block::none && reason!=Block::unknown) {
+            if (observing) ++metrics.rejected;
+            defer(ExecEvent{ExecKind::reject,0,pid,State::rejected,0,0,0,0,0,std::int64_t(reason),0,false,true});
+            if (parent) {
+                parent->retry=now+safety::interval;
+                if (reason==Block::invalid || reason==Block::capacity) {
+                    parent->stop(Reason::failed);
+                    defer(parent->event(ParentKind::done));
+                }
+            }
+            return;
+        }
+        if (observing) ++metrics.orders;
+        if constexpr (P::shadow) {
+            if (parent) {
+                ++parent->children;
+                parent->slice=plan.slice;
+                parent->retry=now+safety::interval;
+            }
+        } else {
+            auto id=++serial;
+            if (parent) parent->placed(id,plan);
+            slots[d.active]={order};
+            d.working[d.active++]={id,pid,plan.order,0,State::unknown};
+            next=now+safety::interval;
+            if (reason==Block::unknown) recovering=true;
+            refresh();
+        }
+    }
+    void cancel(Id id) noexcept {
+        if constexpr (!P::shadow) for (unsigned i=0;i<d.active;++i) {
+            auto& slot=slots[i];
+            if (d.working[i].id!=id || !port.connected() || slot.canceled_on==port.generation()) continue;
+            slot.canceled_on=port.generation();
+            auto result=port.cancel(slot.order);
+            if (auto p=parents.find(slot.order.parent)) ++p->cancels;
+            if (result!=Block::none) {
+                defer(ExecEvent{ExecKind::cancel_reject,id,slot.order.parent,slot.report.state,slot.report.filled,
+                    0,0,slot.report.average,slot.report.fee,std::int64_t(result),0,false,result!=Block::unknown});
+                if (result==Block::unknown) recovering=true;
+            }
+        }
+    }
+    void report(unsigned i,const Report& current) noexcept {
+        auto& s=slots[i];
+        auto& w=d.working[i];
+        if (s.report.filled>current.filled || (current.state==s.report.state && current.filled==s.report.filled)) return;
+        auto delta=execution_delta(s.report,current);
+        if (current.filled>s.report.filled) {
+            bool base=current.fee_ccy==std::string_view(d.market.base) && !d.market.traits().perpetual;
+            if (!delta || (delta->fee && !base && current.fee_ccy!="USDT") ||
+                !d.position.apply(w.order.side,*delta,d.rules.contract,base)) return fail();
+        }
+        auto kind=delta ? ExecKind::fill : current.state==State::rejected ? ExecKind::reject :
+                  current.state==State::accepted ? ExecKind::ack : ExecKind::update;
+        defer(ExecEvent{kind,w.id,w.parent,current.state,current.filled,delta ? delta->price : 0,
+            delta ? delta->size : 0,current.average,current.fee,0,current.fill_time,delta && delta->derived,false});
+        if (auto p=parents.find(w.parent)) {
+            if (!p->update(w.id,s.report,current)) return fail();
+            defer(p->event(p->phase==Phase::done ? ParentKind::done : ParentKind::progress));
+        }
+        s.report=current;
+        w.filled=current.filled;
+        w.state=current.state;
+        if (terminal(current.state)) {
+            port.settle(s.order,current);
+            --d.active;
+            s=slots[d.active];
+            w=d.working[d.active];
+        }
+    }
+    void collect() noexcept {
+        if constexpr (!P::shadow) for (unsigned i=d.active;i>0;--i) {
+            auto* entry=port.find(slots[i-1].order.id);
+            if (entry) report(i-1,entry->report);
+        }
+    }
+    void intent(const Intent& item) noexcept {
+        switch (item.op) {
+        case Operation::place: place({Plan::place,item.child}); break;
+        case Operation::cancel: cancel(item.id); break;
+        case Operation::submit_parent:
+            if (auto p=d.status.ready() ? parents.submit(item.parent,d.quote,d.rules,now) : nullptr)
+                defer(p->event(ParentKind::accepted));
+            else defer(ParentEvent{ParentKind::rejected,item.id,0,0,0,0,Phase::done,Reason::failed});
+            break;
+        case Operation::cancel_parent:
+            if (auto p=parents.find(item.id);p && p->phase!=Phase::done) {
+                p->stop(Reason::canceled);
+                if (p->child) cancel(p->child); else defer(p->event(ParentKind::done));
+            }
+            break;
+        }
+    }
+    void schedule() noexcept {
+        bool halt=stopping || kill.load(std::memory_order_relaxed);
+        for (auto& p:parents.all()) {
+            if (p.phase==Phase::done) continue;
+            if (halt) p.stop(Reason::canceled);
+            if (p.phase!=Phase::done && p.phase!=Phase::canceling) {
+                if (!d.status.ready() && p.phase!=Phase::paused) {
+                    p.phase=Phase::paused;
+                    defer(p.event(ParentKind::paused));
+                } else if (d.status.ready() && p.phase==Phase::paused) {
+                    p.phase=Phase::working;
+                    defer(p.event(ParentKind::resumed));
+                }
+            }
+            auto plan=p.plan(now,d.quote,d.rules);
+            if (p.phase==Phase::done) defer(p.event(ParentKind::done));
+            if (plan.action==Plan::cancel) cancel(p.child);
+            else if (plan.action==Plan::place) place(plan,&p);
+        }
+        if (halt || (d.params.cancel_on_stale && d.status.reason==Block::stale))
+            for (unsigned i=0;i<d.active;++i) cancel(d.working[i].id);
+    }
+    template<class T> void callback(const T& event,unsigned rows=0) noexcept {
+        d.deliver(event,now,observing ? &metrics : nullptr,rows);
+        for (const auto& request:d.intents.values()) intent(request);
+    }
+    void drain() noexcept {
+        collect();
+        while (head<tail && !failed) {
+            std::visit([this](const auto& e){callback(e);},pending[head++]);
+            collect();
+        }
+        head=tail=0;
+    }
+    void tick(Time t) noexcept {
+        now=t;
+        refresh();
+        collect();
+        if (now>=d.timer) defer(Timer{});
+        drain();
+        schedule();
+        drain();
+    }
+    void quote(const Quote& q,Time t,Time read,Time prior) noexcept {
+        now=t;
+        d.quote=q;
+        refresh();
+        drain();
+        decision={};
+        callback(q);
+        if (!parents.all().empty()) schedule();
+        if (observing) {
+            if (decision==Time{}) decision=Clock::now();
+            auto elapsed=nanos(decision-read);
+            auto idle=nanos(read-prior);
+            metrics.latency.add(elapsed);
+            metrics.idle[(idle>=100000)+(idle>=1000000)+(idle>=10000000)+(idle>=100000000)].add(elapsed);
+        }
+        drain();
+    }
+};
+} // namespace dt::strategy

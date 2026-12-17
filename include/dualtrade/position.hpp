@@ -36,7 +36,8 @@ inline std::optional<ExecutionDelta> execution_delta(const Report& from,const Re
     d.derived=to.fill_size!=d.size || to.fill_price<=0;
     if (d.derived && (to.average<=0 || (from.filled && from.average<=0))) return {};
     d.value=value(to)-value(from);
-    if (!d.derived && (d.value<=0 || !to.average)) d.value=__int128_t(to.fill_price)*d.size;
+    if (!d.derived && (d.value<=0 || !to.average || (from.filled && !value(from))))
+        d.value=__int128_t(to.fill_price)*d.size;
     if (d.value<=0 || d.value/d.size>INT64_MAX) return {};
     d.price=d.derived ? Fixed(d.value/d.size) : to.fill_price;
     if (d.price<=0) return {};

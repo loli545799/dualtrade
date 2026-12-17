@@ -40,7 +40,7 @@ int main(int argc,char** argv) {
     Rules r{unit/10,unit/100,unit/100,10*unit};
     r.inst_id_code=17;
     auto stats=std::make_unique<Metrics>();
-    std::atomic<bool> stop{};
+    RunStop stop{};
     Sink port;
     Engine<Imbalance,Sink> e(m,r,{},port,*stats,stop);
     Time t=Time{}+10s;
@@ -127,7 +127,7 @@ int main(int argc,char** argv) {
         boost::asio::io_context loop;
         auto guard=boost::asio::make_work_guard(loop);
         auto owner=std::this_thread::get_id();
-        std::atomic<bool> kill{};
+        RunStop kill{};
         unsigned received{};
         {
             Control input(true,1,kill);

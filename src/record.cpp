@@ -54,7 +54,7 @@ void Capture::levels(const BookUpdate& u) noexcept {
 void Capture::child(Id id,const Order& o,Block result,Time t) noexcept {
     if (!recorder) return;
     Submission sub{id,o.parent,{o.side,o.price,o.size,o.type},{},result};
-    std::memcpy(sub.client,o.id.data(),o.id.size());
+    if (result==Block::none || result==Block::unknown) std::memcpy(sub.client,o.id.data(),o.id.size());
     recorder->push(index,Tag::child,t,sub);
 }
 
@@ -62,7 +62,22 @@ namespace {
 struct Reader {
     std::ifstream in;
     std::uint64_t serial{};
-    explicit Reader(const std::string& path):in(path,std::ios::binary) {}
+    explicit Reader(const std::string& path):in(path,std::ios::binary) {
+        // A dropped row leaves a serial gap. Check the checksummed footer
+        // of a lossy recording before walking that incomplete stream.
+        Record end;
+        in.seekg(0,std::ios::end);
+        const auto bytes=in.tellg();
+        if (bytes<std::streamoff(sizeof end) || bytes%sizeof end) throw ApiError("incomplete or corrupt recording");
+        in.seekg(-std::streamoff(sizeof end),std::ios::end);
+        if (!in.read(reinterpret_cast<char*>(&end),sizeof end) || end.tag!=Tag::end || end.checksum!=end.hash())
+            throw ApiError("incomplete or corrupt recording");
+        const auto lost=end.get<std::uint64_t>();
+        if (end.serial<lost || end.serial-lost!=std::uint64_t(bytes)/sizeof end)
+            throw ApiError("incomplete or corrupt recording");
+        if (lost) throw ApiError("recording lost "+std::to_string(lost)+" records");
+        in.seekg(0);
+    }
     Record take() {
         Record row;
         if (!in.read(reinterpret_cast<char*>(&row),sizeof row) || row.serial!=++serial ||
@@ -78,6 +93,12 @@ struct Reader {
 template<class S> struct Playback {
     Market market;
     Dispatcher<S> d;
+    Id accepted{},rejected{};
+    void child(Submission sub) {
+        if (sub.result==Block::none || sub.result==Block::unknown) {
+            if (sub.id && sub.id!=++accepted) throw ApiError("child ID mismatch");
+        } else if (sub.id!=rejected_id(++rejected)) throw ApiError("rejected child ID mismatch");
+    }
     explicit Playback(const Setup& setup)
         :market(setup.live ? Market(setup.venue,setup.base).public_feed() : Market(setup.venue,setup.base)),
          d(market,setup.rules,setup.params) {}
@@ -137,7 +158,8 @@ template<class S> void compare(const std::string& path,std::ostream& out) {
                 for (auto word:words) hash=(hash^word)*1099511628211ULL;
                 ++intents;
             }
-        } else if (row.tag!=Tag::child) throw ApiError("extra event or missing intent");
+        } else if (row.tag==Tag::child) stream->child(row.get<Submission>());
+        else throw ApiError("extra event or missing intent");
     }
     out<<"REPLAY strategy="<<S::name<<" events="<<events<<" intents="<<intents
        <<" hash="<<hash<<" mismatches=0\n";

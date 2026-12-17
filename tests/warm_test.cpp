@@ -96,7 +96,7 @@ void exercise(Venue v,Sandbox& sandbox) {
     signals.remember(frame);
     auto data=std::make_unique<strategy::Metrics>();
     strategy::ShadowPort output(http.m,rules);
-    std::atomic<bool> kill{};
+    RunStop kill{};
     strategy::Engine<strategy::Imbalance,strategy::ShadowPort> owner(http.m,rules,{},output,*data,kill);
     owner.d.position.net=unit;
     owner.serial=7;

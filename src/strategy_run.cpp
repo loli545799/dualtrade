@@ -1,5 +1,6 @@
 #include "strategy_run.hpp"
 #include "strategy_engine.hpp"
+#include "strategy_snapshot.hpp"
 #include "paper_port.hpp"
 #include "strategy_private.hpp"
 #include "affinity.hpp"
@@ -28,7 +29,8 @@ struct Signals {
     ~Signals(){std::signal(SIGTERM,term);std::signal(SIGINT,intr);}
 };
 struct Session {
-    std::atomic<bool> abort{},kill{};
+    std::atomic<bool> abort{};
+    RunStop kill;
     std::atomic<unsigned> ready{};
     std::atomic<Time> start{Time::max()};
     std::mutex lock,journal;
@@ -115,12 +117,7 @@ template<Strategy S,class Port> struct Feed {
         Quote q;
         auto result=try_quote(market,msg,q);
         if (result!=WireStatus::ok) return result;
-        auto epochs=bbo.epochs();
-        bbo.accept(i,q.sequence,{},false,t0,q,[&](const Quote& value,Time read) {
-            if (bbo.epochs()!=epochs) {
-                ++engine.metrics.epochs;
-                engine.defer(FeedStatus{Channel::bbo,Health::resync,value.received});
-            }
+        accept_snapshot(bbo,Channel::bbo,i,q,t0,engine,std::cerr,[&](const Quote& value,Time read) {
             if (engine.observing) {
                 engine.metrics.contention.quote(window,read);
                 engine.quote(value,value.received,read,window.end);
@@ -158,7 +155,9 @@ template<Strategy S,class Port> struct Feed {
         if (shallow) {
             Quote stamp{};
             stamp.exchange_ms=packet.ts;
-            merged=five.accept(i,packet.next,{},false,t0,stamp,[&](const Quote&,Time read){
+            stamp.sequence=packet.next;
+            stamp.received=t0;
+            merged=accept_snapshot(five,Channel::books,i,stamp,t0,engine,std::cerr,[&](const Quote&,Time read){
                 return consume(packet,read);
             });
         } else merged=books.accept(i,packet.next,packet.snapshot ? std::nullopt :
@@ -252,7 +251,7 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
             std::size_t next=0;
             while (!session.abort) {
                 auto now=Clock::now();
-                if (interrupted.load()) {session.kill=true;break;}
+                if (interrupted.load()) {session.kill.fail();break;}
                 if (stop==Time::max()) {
                     if (now>=startup) throw ApiError("strategy subscriptions timed out");
                     if (next<channels.size() && session.acquire()) {
@@ -339,7 +338,7 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
             }
         } catch (...) {
             session.abort=true;
-            session.kill=true;
+            session.kill.fail();
             try {shutdown();} catch (...) {
                 for (auto& f:feeds) f->sockets.stop();
                 std::osyncstream(std::cerr)<<"UNRESOLVED strategy cleanup failure, inspect journal\n";

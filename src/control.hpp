@@ -22,13 +22,13 @@ class Control {
     };
     std::mutex mutex_;
     std::vector<Target> targets_;
-    std::atomic<bool>& kill_;
+    RunStop& kill_;
     unsigned expected_;
     std::jthread thread_;
     void read(std::stop_token);
     void send(const std::string&);
 public:
-    Control(bool enabled,unsigned expected,std::atomic<bool>& kill):kill_(kill),expected_(expected) {
+    Control(bool enabled,unsigned expected,RunStop& kill):kill_(kill),expected_(expected) {
         if (enabled) thread_=std::jthread([this](std::stop_token s){read(s);});
     }
     void attach(const Market& m,boost::asio::io_context& io,auto fn) {

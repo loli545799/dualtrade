@@ -132,7 +132,7 @@ class WsOrders {
     void reject_unsent(const Order&,Block) noexcept;
     Tokens* place_tokens_{},*cancel_tokens_{};
     WriteTrace* trace_{};
-    const std::atomic<bool>* kill_{};
+    const RunStop* kill_{};
     bool stopping_{};
     std::uint64_t sequence_{};
     void check_session() const;
@@ -160,7 +160,7 @@ public:
     void trace(WriteTrace& log) noexcept {trace_=&log; log.boundary();}
     void initiated() noexcept {if (trace_) trace_->initiated(Clock::now());}
     void completed(Clock::time_point t) noexcept {if (trace_) trace_->complete(t);}
-    void schedule(Tokens& places,Tokens& cancels,const std::atomic<bool>* kill=nullptr) noexcept {
+    void schedule(Tokens& places,Tokens& cancels,const RunStop* kill=nullptr) noexcept {
         kill_=kill;
         place_tokens_=&places; cancel_tokens_=&cancels;
     }

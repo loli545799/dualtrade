@@ -79,7 +79,7 @@ int main() {
         Gateway g({api.m,api},fixtures::keys);
         g.prepare();
         Tokens place,cancel;
-        std::atomic<bool> stop{};
+        RunStop stop{};
         WsWriteQueue writes;
         WsOrders ws(g,writes,[](bool){std::abort();});
         ws.schedule(place,cancel,&stop);
@@ -88,7 +88,7 @@ int main() {
         q.exchange_ms=now_ms();
         auto o=order(1);
         CHECK(ws.stage(Action::place,o,q));
-        stop=true;
+        stop.pause();
         ws.pump();
         CHECK(!ws.waiting() && writes.empty() && g.orders().at(o.id).report.state==State::rejected);
     }

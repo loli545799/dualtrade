@@ -13,7 +13,7 @@ struct PrivateSetup {
     const Keys* keys;
     std::mutex& journal;
     boost::asio::thread_pool* helper;
-    std::atomic<bool>& kill;
+    RunStop& kill;
     std::atomic<unsigned>& ready;
 };
 class OkxWsPort {

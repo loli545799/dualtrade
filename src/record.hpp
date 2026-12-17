@@ -13,6 +13,7 @@ enum class Tag : unsigned {
 struct Setup {Rules rules; Parameters params; Venue venue; bool live; char base[21];};
 struct View {Quote quote; PositionBook position; TradingStatus status; unsigned working;};
 struct Depth {bool snapshot; std::int64_t previous,next,ts; Time read; unsigned bids,asks;};
+constexpr Id rejected_id(Id index) noexcept {return (Id{1}<<63)|index;}
 struct Submission {Id id,parent; ChildRequest order; char client[27];Block result;};
 using Words=std::array<std::uint64_t,17>;
 inline Words canonical(const Intent& i) noexcept {
@@ -46,6 +47,7 @@ struct Record {
 };
 using RecordRing=SpscRing<Record,32768>;
 class Recorder {
+    friend struct RecordProbe;
     RecordRing ring_;
     std::ofstream out_;
     std::jthread writer_;

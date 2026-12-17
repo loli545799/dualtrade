@@ -14,7 +14,7 @@ int main() {
     auto r=fixtures::filters(m.venue);
     r.inst_id_code=1;
     auto stats=std::make_unique<Metrics>();
-    std::atomic<bool> kill{};
+    RunStop kill{};
     ShadowPort port(m,r);
     Engine<Imbalance,ShadowPort> engine(m,r,{},port,*stats,kill);
     engine.tape={recorder.get(),0};

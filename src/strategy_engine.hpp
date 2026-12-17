@@ -7,7 +7,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
     Dispatcher<S> d;
     P& port;
     Metrics& metrics;
-    std::atomic<bool>& kill;
+    RunStop& kill;
     Fixed opening_base{};
     Parents parents;
     Capture tape;
@@ -15,7 +15,8 @@ template<Strategy S,ExecutionPort P> struct Engine {
     Time now{},decision{},next{};
     std::array<Input,128> pending;
     unsigned head{},tail{};
-    Id serial{};
+    Id serial{},rejections{};
+    bool bbo_stale=true;
     std::uint64_t ticks{};
     struct Child {
         Order order;
@@ -24,30 +25,33 @@ template<Strategy S,ExecutionPort P> struct Engine {
         bool cancel_requested{};
     };
     std::array<Child,safety::working> slots{};
-    Engine(const Market& m,Rules r,Parameters p,P& output,Metrics& data,std::atomic<bool>& stop)
+    Engine(const Market& m,Rules r,Parameters p,P& output,Metrics& data,RunStop& stop)
         :d(m,r,p),port(output),metrics(data),kill(stop) {}
 
-    void fail() noexcept {failed=true;kill.store(true);}
+    void fail() noexcept {failed=true;kill.fail();}
     void defer(auto e) noexcept {
         if (tail==pending.size()) return fail();
         pending[tail++]=e;
     }
+    void orders_health(bool paused) noexcept {
+        if (paused!=recovering) defer(FeedStatus{Channel::orders,paused ? Health::gap : Health::live,now});
+        recovering=paused;
+    }
     void refresh() noexcept {
-        if constexpr (requires {port.service();}) {
-            bool paused=!port.connected();
-            if (paused!=recovering) defer(FeedStatus{Channel::orders,paused ? Health::gap : Health::live,now});
-            recovering=paused;
+        if constexpr (requires {port.service();}) orders_health(!port.connected());
+        bool stale=!d.quote.bid || now<d.quote.received || now-d.quote.received>safety::stale;
+        if (bbo_stale!=stale) {
+            bbo_stale=stale;
+            defer(FeedStatus{Channel::bbo,stale ? Health::stale : Health::live,now});
         }
         bool expired=false;
         if constexpr (requires {port.prepared(now);}) expired=!port.prepared(now);
         auto why=stopping ? Block::stopping : (recovering || expired) ? Block::recovering :
             kill.load(std::memory_order_relaxed) ? Block::risk :
-            !d.quote.bid || now-d.quote.received>safety::stale ? Block::stale : Block::none;
+            stale ? Block::stale : Block::none;
         if (d.status.reason!=why) {
             d.status.reason=why;
             defer(d.status);
-            if (why==Block::stale) defer(FeedStatus{Channel::bbo,Health::stale,now});
-            if (why==Block::none) defer(FeedStatus{Channel::bbo,Health::live,now});
         }
     }
     void initialize_position(const PositionBook& initial) noexcept {
@@ -87,8 +91,12 @@ template<Strategy S,ExecutionPort P> struct Engine {
             if constexpr (!P::shadow) order.id=port.key(serial);
             reason=port.place(order,d.quote);
         }
-        if (tape.recorder) tape.child(P::shadow ? 0 : serial+1,order,reason,now);
-        if (reason!=Block::none && reason!=Block::unknown) {
+        const bool rejected=reason!=Block::none && reason!=Block::unknown;
+        if (tape.recorder) {
+            Id id=rejected ? rejected_id(++rejections) : P::shadow ? 0 : serial+1;
+            tape.child(id,order,reason,now);
+        }
+        if (rejected) {
             if (observing) ++metrics.rejected;
             defer(ExecEvent{ExecKind::reject,0,pid,State::rejected,0,0,0,0,0,std::int64_t(reason),0,false,true});
             if (parent) {
@@ -114,7 +122,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
             d.working[d.active++]={id,pid,plan.order,0,State::unknown};
             next=now+safety::interval;
             if constexpr (P::paper) defer(ExecEvent{ExecKind::ack,id,pid,State::accepted,0,0,0,0,0,0,0,false,false});
-            if (reason==Block::unknown) recovering=true;
+            if (reason==Block::unknown) orders_health(true);
             refresh();
         }
     }
@@ -135,7 +143,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
             if (result!=Block::none) {
                 defer(ExecEvent{ExecKind::cancel_reject,id,slot.order.parent,slot.report.state,slot.report.filled,
                     0,0,slot.report.average,slot.report.fee,std::int64_t(result),0,false,result!=Block::unknown});
-                if (result==Block::unknown) recovering=true;
+                if (result==Block::unknown) orders_health(true);
             }
             return;
         }
@@ -222,7 +230,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
             if (plan.action==Plan::cancel) cancel(p.child);
             else if (plan.action==Plan::place) place(plan,&p);
         }
-        bool cancel_all=halt || (d.params.cancel_on_stale && d.status.reason==Block::stale);
+        bool cancel_all=halt || (d.params.cancel_on_stale && bbo_stale);
         for (unsigned i=0;i<d.active;++i)
             if (cancel_all || slots[i].cancel_requested) cancel(d.working[i].id);
     }
@@ -244,8 +252,8 @@ template<Strategy S,ExecutionPort P> struct Engine {
     }
     void command(const Command& c,Time t) noexcept {
         now=t;
-        if (c.kind==CommandKind::stop) kill=true;
-        if (c.kind==CommandKind::resume && !stopping && !failed) kill=false;
+        if (c.kind==CommandKind::stop) kill.pause();
+        if (c.kind==CommandKind::resume && !stopping && !failed) kill.resume();
         refresh();
         if (c.kind==CommandKind::submit) {
             ParentRequest p{c.id,c.algo,c.side,c.quantity,c.limit,c.display,now,

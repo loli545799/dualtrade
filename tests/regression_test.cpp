@@ -3,6 +3,17 @@
 #include "dualtrade/runner.hpp"
 #include "ws_fixture.hpp"
 #include <thread>
+#include "strategy_snapshot.hpp"
+#include <sstream>
+
+namespace dt::strategy {
+struct RecordProbe {
+    static void pause(Recorder& r) {r.writer_.request_stop(); r.writer_.join();}
+    static void drain(Recorder& r) {
+        r.writer_=std::jthread([&r](std::stop_token s){r.write(s);});
+    }
+};
+}
 #include <filesystem>
 #include <unistd.h>
 #include "dualtrade/journal.hpp"
@@ -26,7 +37,13 @@ struct Watch {
     static constexpr std::string_view name="watch";
     explicit Watch(Parameters) {}
     std::array<ExecEvent,32> exec{};
-    unsigned n{},pauses{};
+    unsigned n{},pauses{},orders{},count{};
+    std::array<FeedStatus,16> events{};
+    std::array<Health,16> link{};
+    void on_status(Context&,const FeedStatus& f) noexcept {
+        if (count<events.size()) events[count++]=f;
+        if (f.channel==Channel::orders && orders<link.size()) link[orders++]=f.state;
+    }
     void on_parent(Context&,const ParentEvent& event) noexcept {pauses+=event.kind==ParentKind::paused;}
     void on_exec(Context&,const ExecEvent& e) noexcept {if (n<exec.size()) exec[n++]=e;}
 };
@@ -75,7 +92,7 @@ struct Routed {
 
 template<class P> struct Scenario {
     std::unique_ptr<Metrics> metrics=std::make_unique<Metrics>();
-    std::atomic<bool> kill{};
+    RunStop kill{};
     Engine<Watch,P> e;
     Quote q;
     Time t=Clock::now();
@@ -185,7 +202,7 @@ void timer(std::string_view test) {
     auto r=fixtures::filters(m.venue);
     r.inst_id_code=7;
     ShadowPort port(m,r);
-    std::atomic<bool> stop{};
+    RunStop stop{};
     auto stats=std::make_unique<Metrics>();
     Engine<Alarm,ShadowPort> e(m,r,{},port,*stats,stop);
     auto& a=e.d.strategy;
@@ -334,6 +351,152 @@ void budget() {
     auto third=p->plan(s.t+2s,s.q,r);
     CHECK(third.action==Plan::place && third.order.size==unit/10 && p->phase==Phase::working);
 }
+struct Network:Routed {
+    bool live=true,fresh=true,ambiguous=false;
+    void service() {}
+    bool prepared(Time) const {return fresh;}
+    bool connected() const {return live;}
+    Block result(Block status) {
+        if (status!=Block::none || !ambiguous) return status;
+        live=false;
+        return Block::unknown;
+    }
+    Block place(const Order& o,const Quote& q) {return result(Routed::place(o,q));}
+    Block cancel(const Order& o) {return result(Routed::cancel(o));}
+};
+
+void notice(std::string_view test) {
+    Network port;
+    Scenario s(port.api.m,port.rules,port);
+    auto& e=s.e;
+    auto& observer=e.d.strategy;
+    observer.count=0;
+    port.admitted=s.t;
+    port.ambiguous=test=="place_gap";
+    auto& p=s.start();
+    CHECK(p.child && e.d.active==1);
+    if (test=="stale_cancel") {
+        port.fresh=false;
+        e.tick(s.t+3s);
+        CHECK(e.d.status.reason==Block::recovering && p.cancels==1);
+        CHECK(observer.count==1 && observer.events[0].channel==Channel::bbo && observer.events[0].state==Health::stale);
+        return;
+    }
+    if (test=="cancel_gap") {
+        port.ambiguous=true;
+        e.cancel(p.child);
+        e.tick(s.t);
+    }
+    port.live=true;
+    e.tick(s.t+1ms);
+    CHECK(observer.orders==2 && observer.link[0]==Health::gap && observer.link[1]==Health::live);
+}
+
+void fatal() {
+    auto m=Market(Venue::okx_spot).public_feed();
+    Rules r{unit,unit,unit,unit};
+    r.inst_id_code=1;
+    ShadowPort port(m,r);
+    Scenario a(m,r,port);
+    Engine<Watch,ShadowPort> other(m,r,{},port,*a.metrics,a.kill);
+    Command resume{};
+    resume.kind=CommandKind::resume;
+    Command stop{};
+    stop.kind=CommandKind::stop;
+    other.command(stop,a.t);
+    CHECK(a.kill.load());
+    other.command(resume,a.t);
+    CHECK(!a.kill.load());
+    for (unsigned i=0;i<=128;++i) a.e.defer(Timer{});
+    CHECK(a.e.failed && a.kill.load());
+    other.command(resume,a.t);
+    CHECK(a.kill.load() && other.d.status.reason==Block::risk);
+}
+
+void fill_value() {
+    Report before{State::partial,unit};
+    Report after{State::filled,3*unit,101*unit,102*unit,2*unit};
+    auto d=execution_delta(before,after);
+    CHECK(d && d->value==__int128_t(102*unit)*2*unit && !d->derived);
+    after.fill_price=0;
+    CHECK(!execution_delta(before,after));
+}
+
+void epochs() {
+    auto m=Market(Venue::okx_spot).public_feed();
+    Rules r{unit,unit,unit,unit};
+    r.inst_id_code=1;
+    ShadowPort port(m,r);
+    Scenario s(m,r,port);
+    auto& e=s.e;
+    auto& o=e.d.strategy;
+    o.count=0;
+    std::ostringstream output;
+    for (auto channel:{Channel::bbo,Channel::books}) {
+        Twin<Quote> stream(2);
+        for (auto id:{100,1,2,3,4}) {
+            s.q.sequence=id;
+            ++s.q.exchange_ms;
+            accept_snapshot(stream,channel,0,s.q,s.t,e,output,[](const Quote&,Time){return true;});
+        }
+        CHECK(stream.epochs()==1);
+    }
+    e.drain();
+    CHECK(o.count==2 && e.metrics.epochs==2);
+    CHECK(o.events[0].channel==Channel::bbo && o.events[1].channel==Channel::books);
+    CHECK(o.events[0].state==Health::resync && o.events[1].state==Health::resync);
+    for (auto channel:{"bbo","books5"})
+        CHECK(output.str().find("EPOCH "+m.symbol+" channel="+channel+" ")!=std::string::npos);
+}
+
+void recording(bool overflow) {
+    auto path=std::filesystem::temp_directory_path()/("tape-"+std::to_string(getpid()));
+    auto file=(path/"worker-0.dts").string();
+    auto rec=std::make_unique<Recorder>(path.string(),0);
+    Routed port;
+    Scenario s(port.api.m,port.rules,port);
+    auto& e=s.e;
+    if (overflow) RecordProbe::pause(*rec);
+    e.tape={rec.get(),0};
+    e.tape.setup(port.api.m,port.rules,{});
+    e.callback(Timer{});
+    std::ostringstream out;
+    if (overflow) {
+        for (unsigned i=0;i<16386;++i) e.callback(Timer{});
+        RecordProbe::drain(*rec);
+        CHECK(rec->finish()==7);
+        std::string message;
+        try {replay(file,"imbalance",out);} catch(const ApiError& ex) {message=ex.what();}
+        CHECK(message=="recording lost 7 records");
+    } else {
+        port.admitted=s.t;
+        for (auto qty:{Fixed(0),unit})
+            e.intent({Operation::place,0,{Side::buy,s.q.bid,qty,OrderType::post_only},{}});
+        CHECK(!rec->finish() && e.d.active==1);
+        std::fstream in(file,std::ios::in|std::ios::out|std::ios::binary);
+        Record row;
+        Id rejected{};
+        bool verified=false;
+        while (in.read(reinterpret_cast<char*>(&row),sizeof row)) if (row.tag==Tag::child) {
+            auto sub=row.get<Submission>();
+            if (sub.result!=Block::none) {rejected=sub.id; continue;}
+            CHECK(rejected && sub.id==1 && rejected!=sub.id);
+            replay(file,"imbalance",out);
+            // Valid checksum, but a duplicated child ID must still fail replay.
+            sub.id=rejected;
+            std::memcpy(row.data.data(),&sub,sizeof sub);
+            row.checksum=row.hash();
+            in.seekp(-std::streamoff(sizeof row),std::ios::cur);
+            in.write(reinterpret_cast<const char*>(&row),sizeof row);
+            in.close();
+            try {replay(file,"imbalance",out);} catch(const ApiError&) {verified=true;}
+            break;
+        }
+        CHECK(verified);
+    }
+    std::filesystem::remove(file);
+    std::filesystem::remove(path);
+}
 } // namespace
 
 int main(int argc,char** argv) try {
@@ -345,6 +508,11 @@ int main(int argc,char** argv) try {
     else if (test=="cancel_full") cancel_full();
     else if (test=="parent_budget") budget();
     else if (test.ends_with("_cap")) exposure(test);
+    else if (test=="stale_cancel" || test.ends_with("_gap")) notice(test);
+    else if (test=="fatal_stop") fatal();
+    else if (test=="fill_value") fill_value();
+    else if (test=="epochs") epochs();
+    else if (test.starts_with("record_")) recording(test=="record_loss");
     else matching(test);
     std::cout<<"PASS "<<test<<'\n';
 } catch (const std::exception& e) {

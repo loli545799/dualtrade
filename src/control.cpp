@@ -56,7 +56,7 @@ void Control::send(const std::string& line) {
     if (parsed) {
         auto& c=parsed->cmd;
         std::lock_guard guard(mutex_);
-        if (c.kind==CommandKind::stop) kill_=true;
+        if (c.kind==CommandKind::stop) kill_.pause();
         for (auto& target:targets_) {
             if (!parsed->base.empty() && parsed->base!=target.name) continue;
             boost::asio::post(*target.io,[apply=target.apply,c]{apply(c);});

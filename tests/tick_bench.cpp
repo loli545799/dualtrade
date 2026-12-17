@@ -54,7 +54,7 @@ int main(int argc,char** argv) {
     LatencyLog log(repetitions);
     Fixed hash=0;
     rules.inst_id_code=1234;
-    std::atomic<bool> stop{};
+    RunStop stop{};
     auto metrics=std::make_unique<strategy::Metrics>();
     strategy::ShadowPort port(m,rules);
     strategy::Engine<strategy::Sample,strategy::ShadowPort> engine(m,rules,{},port,*metrics,stop);

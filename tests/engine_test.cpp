@@ -29,7 +29,7 @@ int main() {
     Rules r{unit,unit,unit,2*unit};
     r.inst_id_code=1;
     auto stats=std::make_unique<Metrics>();
-    std::atomic<bool> stop{};
+    RunStop stop{};
     PaperPort port(m,r);
     Engine<Local,PaperPort> engine(m,r,{},port,*stats,stop);
     auto t=Clock::now();

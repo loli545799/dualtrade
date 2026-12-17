@@ -114,7 +114,7 @@ void cold(unsigned sleep_ms,unsigned n,bool warm) {
     r.inst_id_code=1234;
     ShadowPort port(m,r);
     auto stats=std::make_unique<Metrics>();
-    std::atomic<bool> stop{};
+    RunStop stop{};
     Engine<Imbalance,ShadowPort> engine(m,r,{},port,*stats,stop);
     auto t=Clock::now();
     Level bid{46813*unit,3*unit,1},ask{46814*unit,unit,1};

@@ -81,6 +81,7 @@ void Group::write_next(Channel& ch) {
             auto t3=Clock::now();
             if (ch.active!=conn) return;
             if (ec) return fail(ch,std::make_exception_ptr(boost::system::system_error(ec)));
+            if (ch.scheduled) ch.scheduled->completed(t3);
             conn->writes.complete(t3);
             if (!conn->writes.empty()) write_next(ch);
             else if (ch.scheduled) {
@@ -89,6 +90,7 @@ void Group::write_next(Channel& ch) {
         });
     // This executor is single-threaded. The completion handler cannot
     // consume the front slot until we give control back to Asio.
+    if (ch.scheduled) ch.scheduled->initiated();
     conn->writes.initiated();
 }
 asio::awaitable<void> Group::keep_alive(Channel& ch,std::shared_ptr<Connection> conn) {

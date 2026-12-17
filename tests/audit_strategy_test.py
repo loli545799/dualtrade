@@ -35,6 +35,7 @@ with redirect_stdout(StringIO()) as output:
     audit(Fake(), LINES, {SYMBOL: "2"})
 assert "AUDIT PASS" in output.getvalue()
 for changed, pending in [(LINES, True), (LINES + [LINES[1]], False), (LINES[1:], False),
+                         ([LINES[0].replace("quantity=1", "quantity=2")] + LINES[1:], False),
                          ([LINES[0].replace("filled=1", "filled=0")] + LINES[1:], False)]:
     try:
         audit(Fake(pending), changed, {SYMBOL: "2"})

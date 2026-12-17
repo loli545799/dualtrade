@@ -141,6 +141,11 @@ template<Strategy S,class Port> struct Feed {
                 if constexpr (Port::paper) port.on_book(engine.d.book,event);
                 if (engine.observing) {
                     engine.now=Clock::now();
+                    if (event==BookEvent::snapshot && !shallow) {
+                        engine.defer(FeedStatus{Channel::books,Health::resync,engine.now});
+                        engine.defer(FeedStatus{Channel::books,Health::live,engine.now});
+                        engine.drain();
+                    }
                     engine.callback(event,p.na+p.nb);
                     engine.drain();
                     auto& stats=engine.metrics.contention;
@@ -263,6 +268,8 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                             for (auto& f:feeds) {
                                 auto& engine=f->engine;
                                 engine.observing=true;
+                                if constexpr (F::depth) engine.defer(FeedStatus{Channel::books,Health::live,now});
+                                if constexpr (F::trades) engine.defer(FeedStatus{Channel::trades,Health::live,now});
                                 engine.tick(now);
                                 if (o.control) control.attach(f->market,ctx.io,[&engine](Command cmd){
                                     if (!engine.stopping) engine.command(cmd,Clock::now());
@@ -288,6 +295,7 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                 for (auto& f:feeds) {
                     if constexpr (F::demo) f->port.service();
                     if (stop!=Time::max()) f->engine.tick(Clock::now());
+                    if (f->engine.failed) throw ApiError("strategy event or accounting failure");
                 }
                 if (!next) std::this_thread::sleep_for(10ms);
             }

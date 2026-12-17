@@ -30,6 +30,7 @@ class OkxWsPort {
     okstream::Group& group_;
     okstream::Channel* channel_{};
     Tokens places_,cancels_;
+    WriteTrace trace_;
     std::unique_ptr<WsOrders> router_;
     std::future<Reconcile> sync_;
     struct Preparation;

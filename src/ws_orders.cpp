@@ -322,7 +322,10 @@ void WsOrders::pump() {
         unsigned n=0;
         for (const auto& row:rows) {
             auto& entry=gateway_.orders_.at(row.order.id);
-            if (!terminal(entry.report.state)) ids[n++]=entry.order.id;
+            if (!terminal(entry.report.state)) {
+                ids[n++]=entry.order.id;
+                if (trace_) trace_->append(row);
+            }
         }
         staged_.pop(rows.size());
         if (n>1) cancel_batch(std::span(ids).first(n));
@@ -349,6 +352,7 @@ void WsOrders::pump() {
         }
         pending_=requests;
     });
+    if (trace_) for (const auto& row:rows) trace_->append(row);
     staged_.pop(rows.size());
     publish(idle);
 }

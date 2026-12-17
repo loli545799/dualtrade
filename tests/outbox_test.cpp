@@ -19,6 +19,8 @@ void router(unsigned mode) {
     Tokens places,cancels;
     WsWriteQueue writes;
     WsOrders ws(gateway,writes,[](bool){});
+    WriteTrace stats;
+    ws.trace(stats);
     ws.schedule(places,cancels);
     ws.receive(ws_fixture::subscribe(api.m),{});
     auto a=order(1),b=order(2);
@@ -31,7 +33,16 @@ void router(unsigned mode) {
     std::this_thread::sleep_for(205ms);
     submit(b);
     Count alloc;
-    count(alloc,[&]{ws.pump();});
+    count(alloc,[&]{
+        ws.pump();
+        ws.initiated();
+        ws.completed(Clock::now());
+    });
+    CHECK(stats.size==2 && stats.first==2 && stats.rows[0].id==a.id && stats.rows[1].id==b.id);
+    for (unsigned i=0;i<2;++i) {
+        auto row=stats.rows[i];
+        CHECK(row.position==i+1 && row.queued<=row.initiated && row.initiated<=row.completed);
+    }
     CHECK(!alloc.calls && ws.waiting()==0 && ws.outstanding()==2);
     auto wire=boost::json::parse(writes.front());
     CHECK(wire.at("op")=="batch-orders" && wire.at("args").as_array().size()==2);

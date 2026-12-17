@@ -26,6 +26,30 @@ struct Queued {
     unsigned position{};
     std::int64_t expires{};
 };
+// Single owner. Keep completed and interrupted sends across reconnects.
+// One placement and at most one cancel on each of two private generations.
+struct WriteTrace {
+    struct Sample {
+        ClientId id{};
+        Action action{};
+        unsigned position{};
+        Clock::time_point queued{},initiated{},completed{};
+    };
+    std::array<Sample,3*safety::pool> rows{};
+    unsigned size{},first{},dropped{};
+    void boundary() noexcept {first=size;}
+    void append(const Queued& q) noexcept {
+        if (size==rows.size()) {++dropped;return;}
+        rows[size++]={q.order.id,q.action,q.position,q.queued};
+    }
+    void initiated(Clock::time_point t) noexcept {
+        for (auto i=first;i<size;++i) rows[i].initiated=t;
+    }
+    void complete(Clock::time_point t) noexcept {
+        for (auto i=first;i<size;++i) rows[i].completed=t;
+        boundary();
+    }
+};
 // A queued cancellation must never overtake its own placement.
 class Outbox {
     std::array<Queued,32> items_{};
@@ -43,7 +67,7 @@ public:
                 --pos;
             }
         }
-        items_[pos]={action,o,t,count_+1,expires};
+        items_[pos]={action,o,t,pos+1,expires};
         ++count_;
         return true;
     }

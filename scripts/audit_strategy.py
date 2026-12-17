@@ -12,15 +12,15 @@ import time
 from bench_ws_warm import Audit, check
 
 
-def client():
-    names = ("DT_OKX_DEMO_KEY", "DT_OKX_DEMO_SECRET", "DT_OKX_DEMO_PASSPHRASE")
-    if not any(os.getenv(key) for key in names):
-        return Audit()
-    check(all(os.getenv(key) for key in names), "Incomplete demo environment")
-    api = Audit.__new__(Audit)
-    api.keys = {key: os.environ[key] for key in names}
-    api.conn = http.client.HTTPSConnection("www.okx.com", timeout=8)
-    return api
+class StrategyAudit(Audit):
+    def __init__(self):
+        names = ("DT_OKX_DEMO_KEY", "DT_OKX_DEMO_SECRET", "DT_OKX_DEMO_PASSPHRASE")
+        if not any(os.getenv(key) for key in names):
+            super().__init__()
+            return
+        check(all(os.getenv(key) for key in names), "Incomplete demo environment")
+        self.keys = {key: os.environ[key] for key in names}
+        self.conn = http.client.HTTPSConnection("www.okx.com", timeout=8)
 
 
 def position(api, symbol):
@@ -82,6 +82,8 @@ def audit(api, lines, before):
             checks[symbol] = row
     check(ids and parents and set(counts) == set(parents), "Missing children or parents")
     for key, parent in parents.items():
+        check((parent["status"] == "filled") == (filled[key] == Decimal(parent["quantity"])),
+              "Parent terminal status mismatch")
         check(filled[key] == Decimal(parent["filled"]) <= Decimal(parent["quantity"]) and
               counts[key] == int(parent["children"]), "Parent quantity or count mismatch")
     check(before.keys() == positions.keys() == checks.keys(), "Missing instrument")
@@ -99,7 +101,7 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--before", metavar="SYMBOL")
     args = parser.parse_args()
-    api = client()
+    api = StrategyAudit()
     snapshot = args.directory / "before.json"
     if args.before:
         check(not api.get("/api/v5/trade/orders-pending"), "Pre-existing pending orders")

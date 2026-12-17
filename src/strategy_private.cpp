@@ -68,6 +68,7 @@ OkxWsPort::OkxWsPort(const Market& m,Rules r,PrivateSetup setup,okstream::Group&
             if (idle) group_.write_next(*channel_);
         });
         router_->schedule(places_,cancels_,&setup_.kill);
+        router_->trace(trace_);
         channel_->scheduled=router_.get();
     };
     ch.dropped=[this]{
@@ -230,6 +231,18 @@ void OkxWsPort::cleanup() {
     record();
 }
 void OkxWsPort::compare(const PositionBook& calculated,std::ostream& out) {
+    for (unsigned i=0;i<trace_.size;++i) {
+        const auto& row=trace_.rows[i];
+        auto elapsed=[](Time begin,Time end) {
+            return end==Time{} || begin==Time{} ? -1LL :
+                std::chrono::duration_cast<std::chrono::nanoseconds>(end-begin).count();
+        };
+        out<<"WRITE "<<market_.symbol<<" id="<<row.id<<" action="
+           <<(row.action==Action::place ? "place" : "cancel")<<" position="<<row.position
+           <<" t2q_t2c_ns="<<elapsed(row.queued,row.initiated)
+           <<" t2c_t3_ns="<<elapsed(row.initiated,row.completed)<<'\n';
+    }
+    if (trace_.dropped) out<<"WRITE_LOSS "<<market_.symbol<<" dropped="<<trace_.dropped<<'\n';
     auto snapshot=PositionBook::snapshot(market_,gateway_.account_snapshot());
     out<<"RECONCILE "<<market_.symbol<<" initial="<<signed_format(initial.net)
        <<" calculated="<<signed_format(calculated.net)<<" actual="<<signed_format(snapshot.net)

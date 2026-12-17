@@ -114,7 +114,8 @@ def reject(folder, prod, opt, tsan):
             # strace already owns ptrace. Identify the GCC TSan loader collision
             # by its fixed allocator reservation immediately before SIGSEGV.
             if (tsan and p.returncode==-11 and not p.stdout and
-                    re.search(r"mmap\(0x7b0000000000, .*MAP_FIXED.* = 0x7b0000000000\n\d+ +--- SIGSEGV",calls)):
+                    re.search(r"mmap\(0x720000000000, 1099511635968, PROT_NONE, .*MAP_FIXED.*"
+                              r" = 0x720000000000\n\d+ +--- SIGSEGV .*si_code=SI_KERNEL, si_addr=NULL",calls)):
                 continue
             if p.returncode!=1 or p.stdout.strip()!="error: unknown run option":
                 raise AssertionError((opt,p.returncode,p.stdout,calls[-600:]))

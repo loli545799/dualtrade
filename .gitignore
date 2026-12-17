@@ -10,3 +10,4 @@ demo.journal
 /demo.html
 /build-stress.html
 __pycache__/
+*.dts

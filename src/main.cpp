@@ -306,6 +306,12 @@ int main(int argc, char** argv) try {
             argv[keep++]=argv[i];
         }
     }
+    if (cmd=="replay-strategy") {
+        if (live || request_demo || shadow || argc!=5 || argv[3]!="--strategy"sv)
+            throw std::invalid_argument("replay-strategy FILE --strategy NAME");
+        strategy::replay(argv[2],argv[4],std::cout);
+        return 0;
+    }
     if (cmd=="run") {
         strategy::Options o;
         o.lanes.seconds=60;
@@ -347,6 +353,7 @@ int main(int argc, char** argv) try {
                 else if (key=="cancel_on_stale") p.cancel_on_stale=flag();
                 else throw std::invalid_argument("unknown strategy parameter");
             } else if (key=="--strategy") o.strategy=value();
+            else if (key=="--record") o.record=value();
             else if (key=="--paper") o.paper=true;
             else if (key=="--shadow" || key=="--submit-demo") {}
             else if (key=="--workers") o.lanes.workers=count_arg(value());

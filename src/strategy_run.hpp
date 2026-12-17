@@ -9,5 +9,6 @@ struct Options {
     bool paper{},control{};
     unsigned warm_us{};
 };
+void replay(const std::string&,std::string_view,std::ostream&);
 void run(std::span<const Symbol>,const Options&,const Keys*);
 } // namespace dt::strategy

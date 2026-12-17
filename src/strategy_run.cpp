@@ -106,6 +106,7 @@ template<Strategy S,class Port> struct Feed {
         if (result!=WireStatus::ok) return result;
         auto merged=books.accept(i,packet.next,packet.snapshot ? std::nullopt :
             std::optional<std::uint64_t>(packet.prev),packet.snapshot,t0,packet,[&](const BookPacket& p,Time read) {
+                engine.tape.levels(p.view(market));
                 auto event=engine.d.book.try_levels(p.view(market));
                 if (event==BookEvent::gap || event==BookEvent::malformed) return false;
                 if (event==BookEvent::heartbeat) return true;
@@ -151,14 +152,20 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
     run_workers(symbols,o.lanes,[&](unsigned lane,auto ids,RiskLane&) {
         net::Context ctx;
         profile::FrameWindow window;
+        std::unique_ptr<Recorder> recorder;
         std::vector<std::unique_ptr<F>> feeds;
         std::vector<std::pair<net::Group*,net::Channel*>> channels;
         try {
+            if (!o.record.empty()) recorder=std::make_unique<Recorder>(o.record,lane);
             for (auto id:ids) {
                 auto& m=symbols[id].market;
                 Https http(m);
                 auto r=PublicApi(m,http).rules();
                 auto& f=*feeds.emplace_back(std::make_unique<F>(ctx,m,r,o,session,window,stats[id]));
+                if (recorder) {
+                    f.engine.tape={recorder.get(),id};
+                    f.engine.tape.setup(m,r,o.params);
+                }
                 for (auto& ch:f.sockets.channels) channels.emplace_back(&f.sockets,ch.get());
             }
             auto startup=Clock::now()+std::chrono::seconds(expected+60);
@@ -220,6 +227,7 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                     e.metrics.print(out,f->market.symbol);
                     if (e.failed) throw ApiError("strategy failure");
                 }
+                if (recorder) out<<"RECORD worker="<<lane<<" dropped="<<recorder->finish()<<'\n';
             }
         } catch (...) {
             session.abort=true;

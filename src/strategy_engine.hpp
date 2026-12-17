@@ -1,5 +1,5 @@
 #pragma once
-#include "dispatch_strategy.hpp"
+#include "record.hpp"
 #include <atomic>
 
 namespace dt::strategy {
@@ -9,6 +9,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
     Metrics& metrics;
     std::atomic<bool>& kill;
     Parents parents;
+    Capture tape;
     bool observing{},recovering{},stopping{},failed{};
     Time now{},decision{},next{};
     std::array<Input,128> pending;
@@ -65,6 +66,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
             if constexpr (!P::shadow) order.id=port.key(serial);
             reason=port.place(order,d.quote);
         }
+        if (tape.recorder) tape.child(P::shadow ? 0 : serial+1,order,reason,now);
         if (reason!=Block::none && reason!=Block::unknown) {
             if (observing) ++metrics.rejected;
             defer(ExecEvent{ExecKind::reject,0,pid,State::rejected,0,0,0,0,0,std::int64_t(reason),0,false,true});
@@ -182,7 +184,10 @@ template<Strategy S,ExecutionPort P> struct Engine {
             for (unsigned i=0;i<d.active;++i) cancel(d.working[i].id);
     }
     template<class T> void callback(const T& event,unsigned rows=0) noexcept {
+        if (tape.recorder) tape.input(d,event,now);
         d.deliver(event,now,observing ? &metrics : nullptr,rows);
+        if (tape.recorder) for (const auto& request:d.intents.values())
+            tape.recorder->push(tape.index,Tag::intent,now,canonical(request));
         for (const auto& request:d.intents.values()) intent(request);
     }
     void drain() noexcept {

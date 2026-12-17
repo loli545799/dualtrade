@@ -1,4 +1,4 @@
-#include "quota.hpp"
+#include "dualtrade/quota.hpp"
 #include "affinity.hpp"
 #include "histogram.hpp"
 #include <barrier>
@@ -13,7 +13,7 @@ struct alignas(64) Result {
     profile::Histogram<> latency;
     Clock::time_point start,end;
 };
-void measure(unsigned n,unsigned count) {
+template<bool Split> void measure(unsigned n,unsigned count) {
     auto cpus=profile::allowed_cpus(n);
     std::vector<Result> results(n);
     Quota<cap> pool;
@@ -21,7 +21,11 @@ void measure(unsigned n,unsigned count) {
     std::vector<std::jthread> workers;
     for (unsigned i=0;i<n;++i) workers.emplace_back([&,i]{
         profile::pin(cpus[i]);
-        auto& lane=pool;
+        Credit<cap,8*unit> local(pool);
+        auto& lane=[&]() -> auto& {
+            if constexpr (Split) return local;
+            else return pool;
+        }();
         auto& own=results[i];
         start.arrive_and_wait();
         own.start=Clock::now();
@@ -50,5 +54,8 @@ void measure(unsigned n,unsigned count) {
 }
 int main(int argc,char** argv) {
     auto n=argc==1 ? 3u : unsigned(std::stoul(argv[1]));
-    for (unsigned i=1;i<=n;++i) measure(i,300000);
+    for (unsigned i=1;i<=n;++i) {
+        if (argc>2 && std::string_view(argv[2])=="split") measure<true>(i,300000);
+        else measure<false>(i,300000);
+    }
 }

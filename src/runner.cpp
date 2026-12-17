@@ -15,18 +15,15 @@ Fixed gross(Fixed price,Fixed size,Fixed contract) {
     return Fixed((value+scale-1)/scale);
 }
 
-bool ProcessRisk::take(Fixed amount,Clock::time_point now) {
+bool ProcessRisk::take(Fixed amount,Clock::time_point now,Local* credit) {
     using namespace std::chrono;
     const auto tick=duration_cast<nanoseconds>(now.time_since_epoch()).count();
     constexpr auto spacing=duration_cast<nanoseconds>(safety::interval).count();
     auto next=next_ns_.load(std::memory_order_relaxed);
     if (amount<=0 || amount>demo_cap || tick<next || tick>INT64_MAX-spacing) return false;
-    auto used=used_.load(std::memory_order_relaxed);
-    do {
-        if (used>demo_cap-amount) return false;
-    } while (!used_.compare_exchange_weak(used,used+amount));
+    if (!(credit ? credit->take(amount) : capital_.take(amount))) return false;
     if (next_ns_.compare_exchange_strong(next,tick+spacing)) return true;
-    used_.fetch_sub(amount);
+    if (credit) credit->settle(amount); else capital_.settle(amount);
     return false;
 }
 
@@ -41,7 +38,7 @@ bool RiskLane::admit(unsigned symbol,Fixed amount,Clock::time_point now,std::uin
         if (!slot.amount) free=&slot;
         else if (slot.id==id) return false;
     }
-    if (!free || !flush() || !queue_.writable() || !process_.take(amount,now)) return false;
+    if (!free || !flush() || !queue_.writable() || !process_.take(amount,now,split_ ? &credit_ : nullptr)) return false;
     *free={id,amount};
     // Only this producer can consume the free slot just observed.
     if (!queue_.try_push({symbol,amount,State::unknown})) std::terminate();
@@ -59,7 +56,8 @@ void RiskLane::settle(unsigned symbol,Fixed retained,State state,std::uint64_t i
         // until the entire prefix is published.
         if (!pending_.stage(report)) std::terminate();
     }
-    process_.used_.fetch_sub(held-retained);
+    if (split_) credit_.settle(held-retained);
+    else process_.capital_.settle(held-retained);
     held=0;
 }
 
@@ -82,7 +80,7 @@ RiskSummary run_workers(std::span<const Symbol> symbols,const MultiOptions& opts
     std::vector<std::vector<unsigned>> work(opts.workers);
     std::vector<std::exception_ptr> errors(opts.workers);
     for (unsigned i=0;i<symbols.size();++i) work[owners[i]].push_back(i);
-    for (unsigned i=0;i<opts.workers;++i) lanes.push_back(std::make_unique<RiskLane>(risk));
+    for (unsigned i=0;i<opts.workers;++i) lanes.push_back(std::make_unique<RiskLane>(risk,opts.split_credit));
     RiskSummary summary;
     auto drain=[&] {
         for (auto& lane:lanes) {
@@ -105,6 +103,7 @@ RiskSummary run_workers(std::span<const Symbol> symbols,const MultiOptions& opts
                 task(i,work[i],*lanes[i]);
             } catch (...) {errors[i]=std::current_exception();}
             while (!lanes[i]->flush()) std::this_thread::yield();
+            lanes[i]->release_credit();
             ++completed;
         });
     } catch (...) {startup=std::current_exception();}

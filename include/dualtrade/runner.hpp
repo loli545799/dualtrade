@@ -1,5 +1,6 @@
 #pragma once
 #include "dispatch.hpp"
+#include "quota.hpp"
 #include "ws_orders.hpp"
 
 namespace dt {
@@ -14,6 +15,7 @@ struct MultiOptions {
     std::vector<int> cpus{}; // Explicit worker order implies pinning.
     bool shadow=false, sample_frames=false;
     unsigned seconds=0;
+    bool split_credit=false;
 };
 struct RiskReport {
     unsigned symbol;
@@ -29,22 +31,27 @@ Fixed gross(Fixed price,Fixed size,Fixed contract);
 // Admissions share a process budget. Reports never grant credit. A partial
 // fill is charged for the rest of this run, even after the order is closed.
 class ProcessRisk {
-    alignas(64) std::atomic<Fixed> used_{};
+    Quota<safety::process_cap> capital_;
+    using Local=Credit<safety::process_cap,8*unit>;
     alignas(64) std::atomic<std::int64_t> next_ns_{};
     friend class RiskLane;
-    bool take(Fixed, Clock::time_point);
+    bool take(Fixed,Clock::time_point,Local*);
 public:
-    Fixed charged() const {return used_.load();}
+    Fixed charged() const {return capital_.charged();}
 };
 
 class RiskLane {
     ProcessRisk& process_;
+    ProcessRisk::Local credit_;
+    bool split_;
     SpscRing<RiskReport,8> queue_;
     struct Hold {std::uint64_t id{}; Fixed amount{};};
     PendingBatch<RiskReport,max_symbols*safety::working> pending_;
     std::array<std::array<Hold,safety::working>,max_symbols> open_{};
 public:
-    explicit RiskLane(ProcessRisk& risk):process_(risk){}
+    explicit RiskLane(ProcessRisk& risk,bool split=false)
+        :process_(risk),credit_(risk.capital_),split_(split){}
+    void release_credit() noexcept {credit_.release();}
     bool admit(unsigned symbol,Fixed amount,Clock::time_point now,std::uint64_t id=0);
     void settle(unsigned symbol,Fixed retained,State terminal_state,std::uint64_t id=0);
     bool flush();

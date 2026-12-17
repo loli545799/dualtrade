@@ -316,6 +316,7 @@ int main(int argc, char** argv) try {
         strategy::Options o;
         o.lanes.seconds=60;
         o.lanes.shadow=shadow;
+        o.lanes.split_credit=true;
         argc=keep;
         if (argc<5) throw std::invalid_argument("run MARKET SYMBOLS --strategy NAME MODE");
         require_session(argv[2],"ws-cycle");

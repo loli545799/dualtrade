@@ -48,6 +48,8 @@ Request sign(const Market& market, const Keys& keys, Action a, const Order& orde
         case Action::positions: require(market.traits().separate_positions, "positions request unsupported"); break;
         case Action::mode: require(market.traits().perpetual, "position mode requires perpetual"); break;
         case Action::place:
+            require(!name(order.type).empty() && (okx(market) || order.type==OrderType::post_only),
+                    "unsupported order type");
             require((order.side == Side::buy || order.side == Side::sell) &&
                     order.price > 0 && order.size > 0 && (!order.reduce_only || market.traits().perpetual),
                     "invalid post-only order");

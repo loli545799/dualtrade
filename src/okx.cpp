@@ -1,6 +1,7 @@
 #include "adapter_support.hpp"
 #include "okx_json.hpp"
 #include "wire.hpp"
+#include "dualtrade/position.hpp"
 #include <openssl/evp.h>
 #include <cstdio>
 #include <ctime>
@@ -116,7 +117,7 @@ Request okx_request(const Market& m, Action action, const Order& o) {
         return Request("/api/v5/trade/cancel-order", "POST", json::serialize(obj));
     obj["tdMode"] = m.traits().perpetual ? "cross" : "cash";
     obj["side"] = o.side == Side::buy ? "buy" : "sell";
-    obj["ordType"] = "post_only";
+    obj["ordType"] = name(o.type);
     obj["px"] = format(o.price);
     obj["sz"] = format(o.size);
     if (o.reduce_only) obj["reduceOnly"] = true;
@@ -206,7 +207,8 @@ AccountSnapshot OkxProtocol::snapshot(const Market& m, const Reply& account_repl
         for (const auto& row:data.at("data").as_array()) {
             require(str(row,"instId")==m.symbol && str(row,"instType")=="SWAP" &&
                     str(row,"posSide")=="net","unexpected OKX position");
-            result.positions.push_back({m.symbol,amount(str(row,"pos")),PositionUnit::contracts});
+            result.positions.push_back({m.symbol,amount(str(row,"pos")),PositionUnit::contracts,
+                                        optional_amount(row,"avgPx").value_or("")});
         }
     }
     return result;
@@ -231,6 +233,38 @@ void validate_okx_ack(const json::value& root, std::string_view id) {
     require(!code && str(row, "clOrdId") == id && !str(row, "ordId").empty(), "wrong OKX ack");
 }
 
+// https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-order-channel
+// fee is cumulative (spot has separate rebate fields in some cases).
+// fillFee is signed for this update alone, negative charge / positive rebate.
+// Never add fillFee to fee, or reinterpret a base-currency fee as USDT.
+static bool execution_fields(const json::value& row,Report& r) {
+    auto text=[&](auto& target,std::string_view key) {
+        auto v=wire::field(row,key);
+        if (!v) return true;
+        auto s=wire::text(v);
+        if (!v->is_string() || s.size()>target.capacity()) return false;
+        target.assign(s.data(),s.size());
+        return true;
+    };
+    auto amount=[&](Fixed& dest,std::string_view key,bool signed_value=false) {
+        auto v=wire::field(row,key);
+        if (!v) return true;
+        if (!v->is_string()) return false;
+        auto s=wire::text(v);
+        if (s.empty()) return true;
+        return accounting_amount(s,dest) && (signed_value || dest>=0);
+    };
+    r.has_fee=!wire::text(row,"fee").empty();
+    auto time=wire::field(row,"fillTime");
+    if (!text(r.exchange_id,"ordId") || !text(r.trade_id,"tradeId") || !text(r.fee_ccy,"feeCcy") ||
+        !amount(r.average,"avgPx") || !amount(r.fill_price,"fillPx") ||
+        !amount(r.fill_size,"fillSz") || !amount(r.fee,"fee",true) ||
+        (time && !(time->is_string() && time->as_string().empty()) &&
+         (!wire::integer(time,r.fill_time) || r.fill_time<0))) return false;
+    r.value=__int128_t(r.average)*r.filled;
+    return true;
+}
+
 Report OkxProtocol::report(const Market& m, Action action, const Order& o, const Reply& reply) {
     auto root=response(reply,action==Action::place ? std::string_view(o.id) : std::string_view{});
     if (action != Action::query) {
@@ -239,7 +273,9 @@ Report OkxProtocol::report(const Market& m, Action action, const Order& o, const
     }
     const auto& row = only_row(root);
     require(str(row, "clOrdId") == o.id && str(row, "instId") == m.symbol, "wrong OKX order");
-    return {parse_state(str(row, "state")), number(row, "accFillSz")};
+    Report report{parse_state(str(row,"state")),number(row,"accFillSz")};
+    require(execution_fields(row,report),"invalid OKX execution fields");
+    return report;
 }
 bool login_ok(std::string_view message) {
     auto root = json::parse(message);
@@ -273,7 +309,19 @@ static bool apply_rows(const Market& m, OrderManager& orders, const json::array&
             else if (wire::text(flag)=="true") o.reduce_only=true;
             else if (wire::text(flag)!="false") return false;
         }
-        auto applied=orders.try_apply(o,{*state,filled},time);
+        auto existing=orders.find(id);
+        o.type=existing ? existing->order.type : OrderType::post_only;
+        o.parent=existing ? existing->order.parent : 0;
+        if (auto field=wire::field(row,"ordType")) {
+            auto type=wire::text(field);
+            for (auto v:{OrderType::post_only,OrderType::limit,OrderType::ioc,OrderType::fok})
+                if (type==name(v)) o.type=v;
+            if (type!=name(o.type) || (existing && existing->order.size && existing->order.type!=o.type))
+                return false;
+        }
+        Report report{*state,filled};
+        if (!execution_fields(row,report)) return false;
+        auto applied=orders.try_apply(o,report,time);
         if (!applied) return false;
         if (*applied && callback) callback(orders.at(id));
     }

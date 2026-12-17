@@ -199,7 +199,7 @@ void Gateway::validate_place(const Order& order, const Quote& quote) const {
 
 void Gateway::register_place(const Order& order) {
     orders_.submit(order);
-    next_order_ = Clock::now() + std::chrono::milliseconds(200);
+    next_order_ = Clock::now() + safety::interval;
 }
 
 Report Gateway::place(const Order& order, const Quote& quote) {

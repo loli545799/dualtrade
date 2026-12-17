@@ -1,6 +1,7 @@
 #include "dualtrade/manager.hpp"
 #include "dualtrade/exchange.hpp"
 #include "json.hpp"
+#include "dualtrade/position.hpp"
 #include <algorithm>
 
 namespace dt {
@@ -99,12 +100,40 @@ std::optional<bool> OrderManager::try_apply(const Order& o, Report next, std::in
         old->order.price = o.price;
         old->order.size = o.size;
         old->order.reduce_only = o.reduce_only;
+        old->order.type=o.type;
+        old->order.parent=o.parent;
     }
     old->update_ms = std::max(old->update_ms, time);
     if (previous.state == next.state && previous.filled == next.filled) return false;
+    if (next.exchange_id.empty()) next.exchange_id=previous.exchange_id;
+    else if (!previous.exchange_id.empty() && previous.exchange_id!=next.exchange_id) return {};
+    if (next.fee_ccy.empty()) next.fee_ccy=previous.fee_ccy;
+    else if (previous.fee && previous.fee_ccy!=next.fee_ccy) return {};
+    if (!next.has_fee && !next.fee) next.fee=previous.fee;
+    if (!next.average && previous.filled==next.filled) {
+        next.average=previous.average;
+        next.value=previous.value;
+    }
     old->report = next;
     if (terminal(next.state)) close(*it->second);
     return true;
+}
+
+PositionBook PositionBook::snapshot(const Market& m,const AccountSnapshot& data) {
+    PositionBook result;
+    if (m.traits().perpetual) {
+        if (data.positions.size()>1) throw ApiError("expected net mode");
+        for (const auto& p:data.positions) {
+            if (p.symbol!=m.symbol || p.unit!=PositionUnit::contracts ||
+                !accounting_amount(p.quantity,result.net) ||
+                (result.net && (!accounting_amount(p.average,result.average) || result.average<=0)))
+                throw ApiError("invalid net position");
+        }
+    } else for (const auto& b:data.balances) if (b.asset==m.base) {
+        if (!b.wallet || !accounting_amount(*b.wallet,result.net)) throw ApiError("invalid spot wallet");
+        result.basis_known=!result.net;
+    }
+    return result;
 }
 
 void apply_pending(const Market& m, OrderManager& orders, const Reply& reply, const OnOrder& callback) {

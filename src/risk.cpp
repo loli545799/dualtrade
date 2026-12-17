@@ -36,41 +36,46 @@ void check_id(std::string_view id) {
     check(valid_id(id), "invalid dualtrade client ID");
 }
 
-static void validate(const Market& m, const Order& o, const Rules& r, const Quote& q, bool passive) {
-    check_id(o.id);
-    check(!q.source.exchange || q.source == m.key(), "quote instrument mismatch");
-    check(o.side == Side::buy || o.side == Side::sell, "invalid side");
-    check(!o.reduce_only || m.traits().perpetual, "reduce-only is for perpetuals");
-    check(r.tick > 0 && r.step > 0 && r.contract > 0 && r.min_qty > 0 &&
-          r.min_notional >= 0 && r.max_notional >= 0, "missing rules");
-    auto now = Clock::now();
-    check(q.bid > 0 && q.ask > q.bid && q.received <= now &&
-          q.received >= now - std::chrono::seconds(2), "invalid or stale quote");
-    check(o.price > 0 && o.price % r.tick == 0 && o.price >= r.min_px &&
-        (!r.max_px || o.price <= r.max_px), "price outside tick or range");
-    check(o.size >= r.min_qty && o.size <= r.max_qty && o.size % r.step == 0, "invalid size or step");
+static const char* validate(const Market& m,const Order& o,const Rules& r,const Quote& q,
+                            bool passive,Clock::time_point now) noexcept {
+    if (!valid_id(o.id)) return "invalid dualtrade client ID";
+    if (name(o.type).empty() || (!okx(m.venue) && o.type!=OrderType::post_only)) return "unsupported order type";
+    if (q.source.exchange && q.source != m.key()) return "quote instrument mismatch";
+    if (!(o.side == Side::buy || o.side == Side::sell)) return "invalid side";
+    if (o.reduce_only && !m.traits().perpetual) return "reduce-only is for perpetuals";
+    if (!(r.tick > 0 && r.step > 0 && r.contract > 0 && r.min_qty > 0 &&
+          r.min_notional >= 0 && r.max_notional >= 0)) return "missing rules";
+    if (!(q.bid > 0 && q.ask > q.bid && q.received <= now &&
+          q.received >= now - safety::stale)) return "invalid or stale quote";
+    if (!(o.price > 0 && o.price % r.tick == 0 && o.price >= r.min_px &&
+        (!r.max_px || o.price <= r.max_px))) return "price outside tick or range";
+    if (!(o.size >= r.min_qty && o.size <= r.max_qty && o.size % r.step == 0)) return "invalid size or step";
     const bool buy = o.side == Side::buy;
-    if (passive) check(buy ? o.price < q.ask : o.price > q.bid, "post-only would cross");
+    if (passive && !(buy ? o.price < q.ask : o.price > q.bid)) return "post-only would cross";
     // A sweep's executable reference is the opposite best quote.
     const auto ref = passive ? (buy ? q.bid : q.ask) : (buy ? q.ask : q.bid);
     // Positive Fixed operands fit in 63 bits. The deviation and the two
     // scaled limits fit into 128 bits. An overflowing product is above any cap.
     using U = __uint128_t;
     const auto diff = o.price>ref ? o.price-ref : ref-o.price;
-    check(U(diff)*100 <= U(ref)*3, "price deviation exceeds 3%");
+    if (!(U(diff)*100 <= U(ref)*safety::deviation_pct)) return "price deviation exceeds 3%";
     U total;
     const bool overflow=__builtin_mul_overflow(U(o.price)*U(o.size), U(r.contract), &total);
     const auto cap = r.max_notional ? std::min(demo_cap, r.max_notional) : demo_cap;
-    check(!overflow && total <= U(cap)*unit*unit, "above demo notional cap");
-    check(total >= U(r.min_notional)*unit*unit, "below minimum notional");
+    if (overflow || total > U(cap)*unit*unit) return "above demo notional cap";
+    if (!(total >= U(r.min_notional)*unit*unit)) return "below minimum notional";
+    return nullptr;
 }
 
+const char* order_error(const Market& m,const Order& o,const Rules& r,const Quote& q,Clock::time_point now) noexcept {
+    return validate(m,o,r,q,o.type==OrderType::post_only,now);
+}
 void check_order(const Market& m, const Order& o, const Rules& r, const Quote& q) {
-    validate(m, o, r, q, true);
+    if (auto error=order_error(m,o,r,q,Clock::now())) throw std::invalid_argument(error);
 }
 
 void check_paper_ioc(const Market& m, const Order& o, const Rules& r, const Quote& q) {
-    validate(m, o, r, q, false);
+    if (auto error=validate(m,o,r,q,false,Clock::now())) throw std::invalid_argument(error);
 }
 
 Order sample_order(const Market& m, const Rules& r, const Quote& q, ClientId id) {

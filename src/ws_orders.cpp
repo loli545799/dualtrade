@@ -135,7 +135,10 @@ void WsOrderCodec::encode(WsFrame& msg, Action action, const Order& o, std::int6
     if (action == Action::place) {
         msg += perpetual_ ? R"(,"tdMode":"cross")" : R"(,"tdMode":"cash")";
         msg += o.side == Side::buy ? R"(,"side":"buy")" : R"(,"side":"sell")";
-        msg += R"(,"ordType":"post_only","px":")";
+        require(!name(o.type).empty(),"invalid order type");
+        msg += R"(,"ordType":")";
+        msg += name(o.type);
+        msg += R"(","px":")";
         msg += digits.amount(o.price);
         msg += R"(","sz":")";
         msg += digits.amount(o.size);

@@ -31,6 +31,7 @@ actual_conflict() {
     [[ -z $(ls -A) ]]
 }
 if [[ ${3:-} == demo-conflicts ]]; then
+    command -v strace >/dev/null || { echo "strace required for demo conflict checks" >&2; exit 1; }
     actual_conflict --submit-demo --live-data
     actual_conflict --submit-demo --shadow
     actual_conflict --submit-demo --paper

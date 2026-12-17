@@ -355,6 +355,7 @@ int main(int argc, char** argv) try {
                 else if (key=="cancel_on_stale") p.cancel_on_stale=flag();
                 else throw std::invalid_argument("unknown strategy parameter");
             } else if (key=="--strategy") o.strategy=value();
+            else if (key=="--warm-us") o.warm_us=count_arg(value());
             else if (key=="--full-depth") o.full_depth=true;
             else if (key=="--record") o.record=value();
             else if (key=="--control" && value()=="stdin") o.control=true;

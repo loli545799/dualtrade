@@ -1,6 +1,7 @@
 #include "strategy_engine.hpp"
 #include "fixtures.hpp"
 #include "books5.hpp"
+#include "signal_warmup.hpp"
 #include "count_allocations.hpp"
 using namespace dt;
 using namespace dt::strategy;
@@ -106,7 +107,7 @@ void feature(const std::string& path,unsigned levels,unsigned rounds,unsigned mo
     stats->contention.depth.print(std::cout,"ALL","apply-feature");
     std::cout<<"FEATURE mode="<<mode<<" levels="<<levels<<" frames="<<frames.size()<<" hash="<<hash<<" allocations="<<alloc.calls<<'\n';
 }
-void cold(unsigned sleep_ms,unsigned n) {
+void cold(unsigned sleep_ms,unsigned n,bool warm) {
     Market m(Venue::okx_spot);
     auto r=fixtures::filters(m.venue);
     r.inst_id_code=1234;
@@ -127,12 +128,25 @@ void cold(unsigned sleep_ms,unsigned n) {
     };
     for (unsigned i=0;i<1024;++i) measure();
     engine.observing=true;
+    SignalWarmup warmer(m,r);
+    warmer.remember(fixtures::okx_frame);
     Count alloc;
     std::clock_t start=std::clock();
     auto wall=Clock::now();
     count(alloc,[&] {
         for (unsigned i=0;i<n;++i) {
-            if (sleep_ms) std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+            using namespace std::chrono_literals;
+            if (warm && sleep_ms) {
+                auto now=Clock::now(),until=now+std::chrono::milliseconds(sleep_ms);
+                for (auto at=now+1ms;at<until;) {
+                    std::this_thread::sleep_until(at);
+                    if (Clock::now()>=until) break;
+                    if (!warmer.run(engine.d.strategy)) std::abort();
+                    at+=1ms;
+                    if (at<Clock::now()) at=Clock::now()+1ms;
+                }
+                std::this_thread::sleep_until(until);
+            } else if (sleep_ms) std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
             measure();
         }
     });
@@ -144,7 +158,8 @@ void cold(unsigned sleep_ms,unsigned n) {
 }
 }
 int main(int argc,char** argv) {
-    if (argc==4 && std::string_view(argv[1])=="cold") cold(std::stoul(argv[2]),std::stoul(argv[3]));
+    if (argc==4 && (std::string_view(argv[1])=="cold" || std::string_view(argv[1])=="warm"))
+        cold(std::stoul(argv[2]),std::stoul(argv[3]),std::string_view(argv[1])=="warm");
     else if ((argc==5 || argc==6) && std::string_view(argv[1])=="book")
         feature(argv[2],std::stoul(argv[3]),std::stoul(argv[4]),argc==6 ? std::stoul(argv[5]) : 0);
     else if (argc==5 && std::string_view(argv[1])=="depth") depth(argv[2],std::stoul(argv[3]),std::stoul(argv[4]));

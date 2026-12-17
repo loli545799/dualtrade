@@ -4,6 +4,7 @@
 #include "strategy_private.hpp"
 #include "affinity.hpp"
 #include "control.hpp"
+#include "signal_warmup.hpp"
 #include "books5.hpp"
 #include <csignal>
 #include "okx_group.hpp"
@@ -55,6 +56,7 @@ template<Strategy S,class Port> struct Feed {
     Engine<S,Port> engine;
     Twin<Quote> bbo,five;
     bool shallow;
+    std::optional<SignalWarmup> warmer;
     Twin<BookPacket,16> books;
     Twin<Trade> prints;
     BookPacket packet{};
@@ -75,6 +77,7 @@ template<Strategy S,class Port> struct Feed {
          shallow(depth && !Port::paper && o.params.levels<=5 && !o.full_depth),
          books(depth ? o.lanes.sources : 1),prints(trades ? o.lanes.sources : 1),
          tape{TradeTape(m),TradeTape(m)} {
+        if (o.warm_us) warmer.emplace(m,r);
         if constexpr (demo) {
             engine.d.position=port.initial;
             engine.recovering=true;
@@ -120,6 +123,7 @@ template<Strategy S,class Port> struct Feed {
             if (engine.observing) {
                 engine.metrics.contention.quote(window,read);
                 engine.quote(value,value.received,read,window.end);
+                if (warmer) warmer->remember(msg);
             } else engine.d.quote=value;
             return true;
         });
@@ -236,7 +240,8 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                 for (auto& ch:f.sockets.channels) channels.emplace_back(&f.sockets,ch.get());
             }
             auto startup=Clock::now()+std::chrono::seconds(expected+60);
-            Time stop=Time::max();
+            Time stop=Time::max(),warm_at=Time::max();
+            auto period=std::chrono::microseconds(o.warm_us);
             auto before=cpu();
             std::size_t next=0;
             while (!session.abort) {
@@ -252,6 +257,7 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                         Time empty=Time::max();
                         session.start.compare_exchange_strong(empty,now+1s);
                         if (now>=session.start.load()) {
+                            if (o.warm_us) warm_at=now+period;
                             stop=session.start.load()+std::chrono::seconds(o.lanes.seconds);
                             for (auto& f:feeds) {
                                 auto& engine=f->engine;
@@ -269,7 +275,15 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                 }
                 if (now>=stop) break;
                 ctx.io.restart();
-                ctx.io.run_for(10ms);
+                ctx.io.run_until(std::min({stop,warm_at,now+10ms}));
+                if (Clock::now()>=warm_at) {
+                    for (auto& f:feeds) {
+                        if (f->warmer && f->warmer->run(std::as_const(f->engine.d.strategy)))
+                            ++f->engine.metrics.warm;
+                    }
+                    warm_at+=period;
+                    if (warm_at<=Clock::now()) warm_at=Clock::now()+period;
+                }
                 for (auto& f:feeds) {
                     if constexpr (F::demo) f->port.service();
                     if (stop!=Time::max()) f->engine.tick(Clock::now());

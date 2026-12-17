@@ -1,5 +1,7 @@
 #include "strategy_engine.hpp"
 #include "paper_port.hpp"
+#include "signal_warmup.hpp"
+#include "fixtures.hpp"
 #include "count_allocations.hpp"
 using namespace dt;
 using namespace dt::strategy;
@@ -50,4 +52,18 @@ int main() {
         CHECK(engine.d.status.reason==Block::stale);
     });
     CHECK(!alloc.calls);
+    // The const generator only sees a copied quote and its own scratch.
+    auto rules=fixtures::filters(m.venue);
+    rules.inst_id_code=1;
+    SignalWarmup warmer(m,rules);
+    warmer.remember(fixtures::okx_frame);
+    Imbalance signal({});
+    signal.bid=signal.ask=1;
+    auto before=engine.d.position.net;
+    auto seq=engine.serial;
+    count(alloc,[&] {
+        for (int i=0;i<1000;++i) CHECK(warmer.run(signal));
+    });
+    CHECK(signal.bid==1 && signal.ask==1 && before==engine.d.position.net && seq==engine.serial);
+    CHECK(!engine.d.active && !alloc.calls && engine.parents.all().empty() && !stop.load());
 }

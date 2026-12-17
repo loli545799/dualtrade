@@ -47,7 +47,7 @@ struct AtBid {
 - `POSITION` 中的 `fees` 以 USDT 表示，`base_fees` 以现货基础币表示。`basis_known=0` 时无法确定全部期初成本。`CHILD` 与 `PARENT` 的 `fee_ccy` 指出累计费用的币种。母单遇到非零费用币种冲突时会停机，不混加。
 - 现货持仓风控使用当前净额减启动时的基础币余额。卖出原有币会产生负向敞口。永续使用含期初仓位的净额。沿本笔方向加上同方向挂单剩余量及本笔数量，按委托价和卖一价中较高者及合约乘数检查 250 USDT 上限。此差额仅用于准入，持仓均价、已实现盈亏与 `basis_known` 保持原口径。
 - 报价超过 2 s 即单独报告 `bbo stale`，即使交易状态正在恢复，默认也会在可发送时撤单。下单或撤单结果未知会报告 `orders gap`，只有连接可以恢复且对账成功才报告 `orders live`。真实端口记录无法继续处理的异常后，下一次 `service()` 会重新抛出，执行线程中止。
-- `run` 的 BBO 与五档在连续三次序号回退且时间前进时报告 `Health::resync`，分别对应 `Channel::bbo` 和 `Channel::books`。日志格式为 `EPOCH BTC-USDT-SWAP channel=bbo epoch=1 seq=3 ts=...`，五档写 `channel=books5`。`resync`、`live` 按顺序先于新纪元首条数据回调，完成决策与派发后才打印日志。`multi` 会打印 `BBO resync epoch=N`，`feed` 没有 BBO 纪元处理。
+- `run` 的 BBO 与五档在连续三次序号回退且时间前进时报告 `Health::resync`，分别对应 `Channel::bbo` 和 `Channel::books`。日志格式为 `EPOCH BTC-USDT-SWAP channel=bbo epoch=1 seq=3 ts=...`，五档写 `channel=books5`。每个频道切换纪元时先报告一次 `resync`。新报价恢复过期 BBO 时只发一次 `live`。五档首帧通过深度校验后才在 `on_book` 前发 `live`，校验失败时直接报告缺口。完成决策与派发后才打印日志。`multi` 会打印 `BBO resync epoch=N`，`feed` 没有 BBO 纪元处理。
 - `budget_ns` 默认 5000。超预算只计数，无法抢占阻塞的策略。时间直方图按回调类型隔离。不要把保温写成再次执行有状态的回调。
 - [sample](../strategies/sample.hpp) 使用买一价下方约 1% 的最小合规报价。[imbalance](../strategies/imbalance.hpp) 比较前 N 档总量与主动方向，`--param incremental=1` 打开净变动跟踪。档位进出前 N 档时，缺失一侧的数量按零计。默认全量重算。
 
@@ -103,9 +103,9 @@ AUDIT PASS parents=1 children=3 pending=0 positions=matched fills=matched
 
 ## 局限
 
-- `ExecEvent.code` 对本地拒绝只给出大类。`risk` 包含间隔、资金、持仓上限和停机，`stale` 包含报价过期、交易所时间窗与暂存过期。
+- `ExecEvent.code` 对本地拒绝只给出大类。`risk` 包含准入间隔、资金、持仓和活动单数上限、暂存队列已满、非 post-only 的自身交叉以及停机，`stale` 包含报价过期、交易所时间窗与暂存过期。
 - 登记后因暂存过期或断线而在本地拒绝的子单仍占用母单的 64 个子单名额和会话的子单号池（最多 256 个）。反复发生会耗尽名额并使母单失败。
-- 纸面撮合要求决策 BBO 新鲜、深度已同步。深度在 5 s 内未变化仍可挂单。[OKX 增量簿](https://www.okx.com/docs-v5/en/#order-book-trading-market-data-ws-order-book-channel)约 60 s 无变化才发空档心跳，序号与前序号均等于最近序号，可能由合并器去重。自交仅做本地简化，post-only 受理后撤销，其他类型临时拒绝。交易所自成交保护语义未核实。
+- 纸面撮合要求决策 BBO 新鲜。本地撮合不检查深度簿的更新时间，只要求已同步。[OKX 增量簿](https://www.okx.com/docs-v5/en/#order-book-trading-market-data-ws-order-book-channel)约 60 s 无变化才发空档心跳，序号与前序号均等于最近序号，可能由合并器去重。自交仅做本地简化，post-only 受理后撤销，其他类型临时拒绝。交易所自成交保护语义未核实。
 
 ## OKX v5 字段和限额
 
@@ -114,6 +114,6 @@ AUDIT PASS parents=1 children=3 pending=0 positions=matched fills=matched
 - [订单簿频道](https://www.okx.com/docs-v5/en/#order-book-trading-market-data-ws-order-book-channel)的 `books5` 在有变化时按 100 ms 推送每侧五档快照，包含 `seqId`，没有 `prevSeqId` 链。需要深度增量时使用 `books`。
 - [订单频道](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-order-channel)的 `accFillSz` 和 `avgPx` 描述累计成交。`fillSz`、`fillPx`、`fillTime`、`tradeId` 描述最近一笔。`fee` 为累计费用，`feeCcy` 为其币种。`fillFee` 只描述本次更新，负值扣费、正值返佣，不重复相加。现货除 maker 卖单外的 `fee` 只含累计扣费，独立的 `rebate` 未并入。永续和现货 maker 卖单的 `fee` 可含返佣。超过八位的会计小数向零截断，成交数量不允许有损舍入。
 - [单笔下单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-place-order)使用 `post_only`、`limit`、`ioc`、`fok`，四种均带价格并检查偏离。协议列出的 `market`、`optimal_limit_ioc`、`mmp`、`mmp_and_post_only`、`rpi` 均不开放。旧示例命令保持 post-only。
-- [单笔下单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-place-order)、[撤单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-cancel-order)、[改单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-amend-order)各为 60 次/2 s。用户 ID 和产品 ID 共同确定额度，REST 与 WS 共享。[批量下单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-place-multiple-orders)、[批量撤单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-cancel-multiple-orders)、[批量改单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-amend-multiple-orders)各为 300 笔/2 s，每次最多 20 笔，单条按单笔限额计。策略端口每个产品的下单、撤单分别使用更保守的 60 笔/2 s 合并计数，跨重连保留。独立进程和其他客户端用量不可见。
+- [单笔下单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-place-order)、[撤单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-cancel-order)、[改单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-amend-order)各为 60 次/2 s。用户 ID 和产品 ID 共同确定额度，REST 与 WS 共享。[批量下单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-place-multiple-orders)、[批量撤单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-cancel-multiple-orders)、[批量改单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-amend-multiple-orders)各为 300 笔/2 s，每次最多 20 笔，单条按单笔限额计。策略端口每个产品的下单、撤单各有 60 个令牌，单笔与批量合并计数，跨重连保留。用过的令牌在 2.010 s 后归还，给到达时间的抖动留 10 ms 余量。独立进程和其他客户端用量不可见。
 - [子账户](https://www.okx.com/docs-v5/en/#overview-rate-limits-sub-account-rate-limit)基础上限为下单及改单合计 1,000 笔/2 s，不含撤单。50011、50061 触发限流处理。[请求有效期](https://www.okx.com/docs-v5/en/#overview-transaction-timeouts-websocket)限制滞留的下单。进程每 200 ms 最多放行一笔下单，模拟账户应由本程序独占。
 - [改单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-ws-amend-order)要求至少有 `newPx` 或 `newSz`，后者包括已成交部分。`cxlOnFail` 默认为 false，`reqId` 最长 32 位字母数字。此版本只支持先撤后挂。

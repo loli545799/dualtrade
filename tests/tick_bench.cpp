@@ -1,5 +1,6 @@
 #include "dualtrade/ws_orders.hpp"
 #include "ws_fixture.hpp"
+#include "../strategies/sample.hpp"
 #include "count_allocations.hpp"
 #include <charconv>
 #include <sstream>
@@ -36,6 +37,8 @@ static void queue_test(){
 
 int main(int argc,char** argv) {
     unsigned cold_ms=0;
+    bool framework=argc==2 && std::string_view(argv[1])=="--strategy";
+    if (framework) argc=1;
     if (argc!=1) {
         if (argc!=3 || std::string_view(argv[1])!="--cold-ms") return 2;
         std::string_view arg=argv[2];
@@ -50,11 +53,23 @@ int main(int argc,char** argv) {
     ClientId id(fixtures::id);
     LatencyLog log(repetitions);
     Fixed hash=0;
+    strategy::Sample sample({});
+    strategy::Intents out;
+    DepthBook book(m);
+    PositionBook pos;
+    Clock::time_point timer{};
     auto measure=[&] {
         Quote q;
         auto start=Clock::now();
         if (try_quote(m,fixtures::okx_frame,q)!=WireStatus::ok) std::abort();
-        auto order=sample_order(m,rules,q,id);
+        Order order;
+        if (framework) {
+            out.clear();
+            strategy::Context c(q.received,rules,q,book,pos,{},strategy::TradingStatus{strategy::Block::none},out,timer);
+            sample.on_quote(c,q);
+            order=strategy::materialize(out.values().front().child,id);
+            if (order_error(m,order,rules,q,q.received)) std::abort();
+        } else order=sample_order(m,rules,q,id);
         auto decision=Clock::now();
         log.add({start,q.received,decision,{}});
         hash+=order.size;

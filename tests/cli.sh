@@ -2,6 +2,7 @@
 # Run without any inherited credentials. These checks must fail before network I/O.
 set -euo pipefail
 app=$1
+guard=$2
 markets=$(env -i "$app" markets)
 [[ $(wc -l <<<"$markets") -ge 4 ]]
 [[ $markets == *'binance-um product=perpetual bbo=1 rest=1 pending=0 depth=0 watch=0 ws_cycle=0'* ]]
@@ -9,7 +10,7 @@ markets=$(env -i "$app" markets)
 denied() {
     local expected=$1 output
     shift
-    if output=$(env -i "$app" "$@" 2>&1); then
+    if output=$(printf '%s\n' "$@" | env -i "$guard" 2>&1); then
         printf 'unexpected success for %s\n' "$*" >&2
         exit 1
     fi

@@ -148,7 +148,11 @@ void paper(const Market& m, int count) {
 }
 
 std::string env(const std::string& key) {
+#ifdef DT_GUARD_FIXTURES
+    const char* value=nullptr;
+#else
     auto value = std::getenv(key.c_str());
+#endif
     if (!value || !*value) throw std::runtime_error("missing " + key);
     return value;
 }
@@ -274,7 +278,19 @@ int run_markets(std::string_view selector, const std::string& base, F task,bool 
 }
 } // namespace
 
+#ifdef DT_GUARD_FIXTURES
+// Negative parser fixtures never inherit secrets or use a submission CLI.
+int main() try {
+    std::vector<std::string> input{"guard"};
+    for (std::string token;std::getline(std::cin,token);) input.push_back(token);
+    std::vector<char*> args;
+    for (auto& s:input) args.push_back(s.data());
+    int argc=int(args.size());
+    args.push_back(nullptr);
+    auto argv=args.data();
+#else
 int main(int argc, char** argv) try {
+#endif
     const std::string_view cmd = argc >= 2 ? argv[1] : "";
     bool live=false,request_demo=false,shadow=false;
     int keep=2;

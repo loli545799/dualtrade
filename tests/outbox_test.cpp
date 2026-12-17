@@ -1,0 +1,71 @@
+#include "dualtrade/ws_orders.hpp"
+#include "ws_fixture.hpp"
+#include "count_allocations.hpp"
+#include <thread>
+using namespace dt;
+using namespace std::chrono_literals;
+#define CHECK(x) do {if (!(x)) std::abort();} while(false)
+namespace {
+Order order(int n) {
+    auto id=fixtures::id;
+    id.back()='0'+n;
+    return {id,Side::buy,46813*unit,10000};
+}
+void router(unsigned mode) {
+    ws_fixture::Mock api;
+    Gateway gateway({api.m,api},fixtures::keys);
+    auto rules=gateway.prepare();
+    gateway.orders().reserve(4,4);
+    Tokens places,cancels;
+    WsWriteQueue writes;
+    WsOrders ws(gateway,writes,[](bool){});
+    ws.schedule(places,cancels);
+    ws.receive(ws_fixture::subscribe(api.m),{});
+    auto a=order(1),b=order(2);
+    auto submit=[&](const Order& o) {
+        auto q=fixtures::quote(api.m.venue);
+        q.exchange_ms=now_ms();
+        CHECK(ws.stage(Action::place,o,q));
+    };
+    submit(a);
+    std::this_thread::sleep_for(205ms);
+    submit(b);
+    Count alloc;
+    count(alloc,[&]{ws.pump();});
+    CHECK(!alloc.calls && ws.waiting()==0 && ws.outstanding()==2);
+    auto wire=boost::json::parse(writes.front());
+    CHECK(wire.at("op")=="batch-orders" && wire.at("args").as_array().size()==2);
+    auto first=std::string(a.id),second=std::string(b.id);
+    auto code=mode==1 ? "2" : "0";
+    auto reply=std::string(R"({"id":"b1","op":"batch-orders","code":")")+code+R"(","data":[)"+
+        ws_fixture::row(second,mode==1 ? "51008" : "0")+","+ws_fixture::row(mode==2 ? second : first)+"]}";
+    bool error=false;
+    try {ws.receive(reply,{});} catch (const ApiError&) {error=true;}
+    CHECK(error==bool(mode) && gateway.recovery_required()==bool(mode));
+    auto& oms=gateway.orders();
+    CHECK(oms.at(a.id).report.state==(mode==2 ? State::unknown : State::accepted));
+    CHECK(oms.at(b.id).report.state==(mode==2 ? State::unknown : mode ? State::rejected : State::accepted));
+    CHECK(ws.outstanding()==(mode==2 ? 2 : 0));
+    if (mode==1) CHECK(ws.failed==1 && ws.failures[0].id==b.id && ws.failures[0].code==51008);
+    WsOrderCodec codec(api.m,rules);
+    Outbox box;
+    WsFrame frame;
+    auto now=Clock::now();
+    CHECK(box.push(Action::place,a,now,2000) && box.push(Action::place,b,now,3000));
+    CHECK(codec.placements(frame,"p1",box.next()));
+    auto arg=[](auto key) {
+        return R"({"instIdCode":3,"clOrdId":")"+key+R"(","tdMode":"cash","side":"buy","ordType":"post_only","px":"46813","sz":"0.0001"})";
+    };
+    CHECK(std::string(frame)==R"({"id":"p1","op":"batch-orders","expTime":"2000","args":[)"+arg(first)+","+arg(second)+"]}");
+    CHECK(box.push(Action::cancel,order(3),now,0) && box.front().action==Action::cancel);
+    box.pop(1);
+    CHECK(box.push(Action::cancel,a,now,0) && box.next().size()==1 && box.front().order.id==a.id);
+}
+}
+int main() {
+    Tokens bucket;
+    auto now=Clock::now();
+    CHECK(bucket.take(20,now) && bucket.take(20,now) && bucket.take(20,now));
+    CHECK(!bucket.take(1,now+1999ms) && bucket.take(1,now+2s));
+    for (unsigned i=0;i<3;++i) router(i);
+}

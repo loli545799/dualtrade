@@ -18,21 +18,32 @@ struct Burst {
     WsWriteQueue writes{17};
     std::array<Sample,16> stamps{};
     unsigned head{},count{},early{},calls{};
-    bool initiating{};
+    bool initiating{},batch{};
+    unsigned issued{};
+    Outbox queue;
     explicit Burst(Stream& s):wire(s),codec(Market(Venue::okx_spot),Rules{.inst_id_code=1234}) {}
     void send() {
         ++calls;
+        auto rows=queue.next(batch ? safety::batch_size : 1);
+        issued=rows.size();
+        writes.push([&](auto& msg){
+            if (issued>1) {
+                if (!codec.placements(msg,"b1",rows)) std::abort();
+            } else codec.encode(msg,Action::place,rows.front().order,1700000000000);
+        });
+        queue.pop(issued);
         initiating=true;
         auto complete=[this](auto ec,std::size_t) {
             auto t3=Clock::now();
             if (ec) std::abort();
             if (initiating) ++early;
-            stamps[head++].done=t3;
+            for (unsigned i=0;i<issued;++i) stamps[head++].done=t3;
             writes.complete(t3);
-            if (!writes.empty()) send();
+            if (queue.size()) send();
         };
         wire.async_write(asio::buffer(writes.front()),complete);
-        stamps[head].initiated=Clock::now();
+        auto t2c=Clock::now();
+        for (unsigned i=0;i<issued;++i) stamps[head+i].initiated=t2c;
         initiating=false;
     }
     void submit(unsigned n) {
@@ -42,13 +53,14 @@ struct Burst {
             o.id.back()="0123456789abcdef"[i];
             stamps[i].queued=Clock::now();
             ++count;
-            if (writes.push([&](auto& msg){codec.encode(msg,Action::place,o,1700000000000);})) send();
+            if (!queue.push(Action::place,o,stamps[i].queued,1700000001500)) std::abort();
+            if (writes.empty()) send();
         }
     }
 };
 }
 int main(int argc,char** argv) {
-    if (argc!=4) return 2;
+    if (argc!=5) return 2;
     auto rounds=std::stoul(argv[3]);
     auto cpus=profile::allowed_cpus(2);
     asio::io_context remote;
@@ -91,12 +103,14 @@ int main(int argc,char** argv) {
     socket.handshake("127.0.0.1","/");
     socket.text(true);
     Burst burst(socket);
+    burst.batch=std::string_view(argv[4])=="batch";
     beast::flat_buffer inbox;
     socket.async_read(inbox,[](auto,auto){});
     for (unsigned n:{1,2,4,8,16}) {
         std::vector<profile::Histogram<>> q(n),done(n);
         for (unsigned round=0;round<rounds+16;++round) {
-            burst.submit(n);
+            asio::post(client.io,[&burst,n]{burst.submit(n);});
+            burst.head=0;
             while (burst.head<n) if (!client.io.run_one()) std::abort();
             if (round<16) continue;
             for (unsigned i=0;i<n;++i) {

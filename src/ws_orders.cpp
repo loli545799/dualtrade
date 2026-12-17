@@ -17,9 +17,9 @@ struct BatchResult {
 };
 
 // No notifications or request removal until the complete set is correlated.
-std::optional<BatchResult> batch_result(const json::value& root, std::span<const std::string_view> ids) {
+std::optional<BatchResult> batch_result(const json::value& root, std::span<const std::string_view> ids,Action action) {
     std::int64_t code;
-    if (wire::text(root,"op")!="batch-cancel-orders" || !wire::integer(wire::field(root,"code"),code))
+    if (wire::text(root,"op")!=(action==Action::place ? "batch-orders" : "batch-cancel-orders") || !wire::integer(wire::field(root,"code"),code))
         return {};
     if (code != 0 && code != 1 && code != 2) throw_okx_error(code);
     const auto rows=wire::array(root,"data");
@@ -148,6 +148,44 @@ void WsOrderCodec::encode(WsFrame& msg, Action action, const Order& o, std::int6
     msg += "}]}";
 }
 
+bool WsOrderCodec::placements(WsFrame& msg,std::string_view request,std::span<const Queued> rows) const noexcept {
+    if (rows.size()<2 || rows.size()>safety::batch_size || request.empty() || request.size()>32 ||
+        request.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")!=request.npos)
+        return false;
+    auto expiry=rows.front().expires;
+    for (const auto& row:rows) {
+        auto& o=row.order;
+        if (row.action!=Action::place || !valid_id(o.id) || name(o.type).empty() || o.price<=0 || o.size<=0 ||
+            (o.side!=Side::buy && o.side!=Side::sell) || (o.reduce_only && !perpetual_) || row.expires<=0) return false;
+        expiry=std::min(expiry,row.expires);
+    }
+    detail::Digits digits;
+    msg=R"({"id":")";
+    msg+=request;
+    msg+=R"(","op":"batch-orders","expTime":")";
+    msg+=digits.integer(expiry);
+    msg+=R"(","args":[)";
+    for (const auto& row:rows) {
+        if (msg.back()!='[') msg+=',';
+        const auto& o=row.order;
+        msg+=prefix_;
+        msg+=o.id;
+        msg+=perpetual_ ? R"(","tdMode":"cross")" : R"(","tdMode":"cash")";
+        msg+=o.side==Side::buy ? R"(,"side":"buy")" : R"(,"side":"sell")";
+        msg+=R"(,"ordType":")";
+        msg+=name(o.type);
+        msg+=R"(","px":")";
+        msg+=digits.amount(o.price);
+        msg+=R"(","sz":")";
+        msg+=digits.amount(o.size);
+        msg+='"';
+        if (o.reduce_only) msg+=R"(,"reduceOnly":true)";
+        msg+='}';
+    }
+    msg+="]}";
+    return true;
+}
+
 // Only called after validating all IDs and generating a local request number.
 void WsOrderCodec::encode_batch(WsFrame& msg, std::string_view request,
                                 std::span<const std::string_view> ids) const {
@@ -239,6 +277,57 @@ void WsOrders::enqueue(Action action, const Order& o, const Quote* quote) {
     publish(idle);
 }
 
+bool WsOrders::stage(Action action,const Order& o,const Quote& q) {
+    if (!place_tokens_ || !cancel_tokens_ || !ready() || staged_.full()) return false;
+    check_session();
+    auto ms=now_ms()+gateway_.offset_;
+    auto* entry=gateway_.orders_.find(o.id);
+    if (action==Action::place) {
+        if (entry || q.exchange_ms<ms-2000 || q.exchange_ms>ms+250) return false;
+        gateway_.validate_place(o,q);
+        gateway_.register_place(o);
+    } else if (action!=Action::cancel || !entry || terminal(entry->report.state)) return false;
+    return staged_.push(action,o,Clock::now(),ms+1500);
+}
+
+void WsOrders::pump() {
+    if (!staged_.size() || !writes_.empty() || !ready()) return;
+    auto action=staged_.front().action;
+    auto limit=action==Action::place ? 16u : 32u;
+    if (pending_.size()>=limit) return;
+    auto rows=staged_.next(batch_.count ? 1 : limit-pending_.size());
+    auto now=Clock::now();
+    if (action==Action::place && (gateway_.recovery_required() ||
+        now_ms()+gateway_.offset_>=rows.front().expires)) {
+        gateway_.recovery_required_=true;
+        throw ApiError("expired staged placement");
+    }
+    auto& tokens=action==Action::place ? *place_tokens_ : *cancel_tokens_;
+    if (!tokens.take(rows.size(),now)) return;
+    bool idle=writes_.push([&](WsFrame& msg) {
+        auto requests=pending_;
+        Batch batch;
+        batch.action=action;
+        for (auto& row:rows) {
+            auto& entry=gateway_.orders_.at(row.order.id);
+            requests.insert(action,entry.order.id,now,rows.size()>1);
+            batch.ids[batch.count++]=entry.order.id;
+        }
+        if (rows.size()==1) codec_.encode(msg,action,rows.front().order,rows.front().expires-1500);
+        else {
+            batch.request='b';
+            batch.request+=detail::Digits{}.integer(++sequence_);
+            if (action==Action::place) {
+                require(codec_.placements(msg,batch.request,rows),"invalid placement batch");
+            } else codec_.encode_batch(msg,batch.request,std::span(batch.ids).first(rows.size()));
+            batch_=batch;
+        }
+        pending_=requests;
+    });
+    staged_.pop(rows.size());
+    publish(idle);
+}
+
 void WsOrders::cancel(std::string_view id) {
     const auto& entry = gateway_.orders_.at(id);
     require(!terminal(entry.report.state), "cannot cancel a terminal order");
@@ -284,6 +373,7 @@ void WsOrders::receive(std::string_view message, const WsHooks& hooks) {
 }
 
 WireStatus WsOrders::try_receive(std::string_view message,const WsHooks& hooks) try {
+    failed=0;
     if (Clock::now() >= next_deadline()) throw ApiError("WS response timeout");
     auto bad=[&] {gateway_.recovery_required_=true; return WireStatus::malformed;};
     unsigned char scratch[32768];
@@ -312,14 +402,23 @@ WireStatus WsOrders::try_receive(std::string_view message,const WsHooks& hooks) 
     if (batch_.count && req==std::string_view(batch_.request.data(),batch_.request.size())) {
         const auto completed=batch_;
         const auto ids=std::span(completed.ids).first(completed.count);
-        auto result=batch_result(root,ids);
+        auto result=batch_result(root,ids,completed.action);
         if (!result) return bad();
         pending_.finish_batch();
         batch_.count=0;
         if (result->error) gateway_.recovery_required_=true;
         for (std::size_t i=0;i<ids.size();++i) {
-            if (!result->codes[i]) ack(hooks,Action::cancel,ids[i],received,sent);
-            else if (hooks.cancel_error) hooks.cancel_error(*this,ids[i],result->codes[i]);
+            auto& entry=gateway_.orders_.at(ids[i]);
+            auto status=result->codes[i];
+            if (!status) {
+                if (completed.action==Action::place) gateway_.orders_.apply(entry.order,{State::accepted,0});
+                ack(hooks,completed.action,ids[i],received,sent);
+            } else {
+                failures[failed++]={ClientId(ids[i]),completed.action,status};
+                if (completed.action==Action::cancel && hooks.cancel_error) hooks.cancel_error(*this,ids[i],status);
+                if (completed.action==Action::place && (status==51000 || status==51008) &&
+                    entry.report.state==State::unknown) gateway_.orders_.apply(entry.order,{State::rejected,0});
+            }
         }
         if (result->error) throw_okx_error(result->error);
         return WireStatus::ok;
@@ -339,6 +438,7 @@ WireStatus WsOrders::try_receive(std::string_view message,const WsHooks& hooks) 
     if (returned!=id) return bad();
     auto& entry=gateway_.orders_.at(id);
     if (code || status) {
+        failures[failed++]={ClientId(id),action,status ? status : code};
         // Only a correlated refusal can close an unknown placement.
         auto error=(code==51008 || code==51000 || !status) ? code : status;
         if ((error==51008 || error==51000) && action==Action::place && entry.report.state==State::unknown) {

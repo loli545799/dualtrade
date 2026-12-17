@@ -2,6 +2,7 @@
 
 #include "gateway.hpp"
 #include "latency.hpp"
+#include "outbox.hpp"
 #include <array>
 #include <boost/static_string/static_string.hpp>
 #include <memory>
@@ -21,8 +22,8 @@ struct WsAck {
 
 std::string encode_ws_order(const Market&, const Rules&, Action, const Order&, std::int64_t server_ms);
 
-using WsFrame = boost::static_string<2048>;
-inline constexpr std::size_t ws_cancel_limit = 20;
+using WsFrame = boost::static_string<6144>;
+inline constexpr std::size_t ws_cancel_limit = safety::batch_size;
 
 class WsOrderCodec {
     std::int64_t instrument_;
@@ -33,6 +34,7 @@ class WsOrderCodec {
 public:
     WsOrderCodec(const Market&, const Rules&);
     void encode(WsFrame&, Action, const Order&, std::int64_t server_ms) const;
+    bool placements(WsFrame&,std::string_view,std::span<const Queued>) const noexcept;
 };
 
 // Single executor. The front slot belongs to the writer until completion.
@@ -118,7 +120,10 @@ class WsOrders {
         boost::static_string<32> request;
         std::array<std::string_view, ws_cancel_limit> ids{}; // immutable OMS keys
         std::size_t count{};
+        Action action=Action::cancel;
     } batch_;
+    Outbox staged_;
+    Tokens* place_tokens_{},*cancel_tokens_{};
     std::uint64_t sequence_{};
     void check_session() const;
     void publish(bool idle);
@@ -139,6 +144,16 @@ public:
     void on_quote(const WsHooks&,const Quote&,Clock::time_point read,LatencyLog&);
     void place(const Order& order, const Quote& quote) { enqueue(Action::place, order, &quote); }
     void cancel(std::string_view id);
+    // Only the multi-order runner opts in. Token owners outlive reconnects.
+    void schedule(Tokens& places,Tokens& cancels) noexcept {
+        place_tokens_=&places; cancel_tokens_=&cancels;
+    }
+    bool stage(Action,const Order&,const Quote&);
+    void pump();
+    struct Failure {ClientId id; Action action; std::int64_t code;};
+    std::array<Failure,safety::batch_size> failures{};
+    unsigned failed{};
+    unsigned waiting() const noexcept {return staged_.size();}
     // Explicit only. Each order occupies a request slot. One batch per session in flight.
     void cancel_batch(std::span<const std::string_view> ids);
     WireStatus try_receive(std::string_view message,const WsHooks&);
@@ -160,6 +175,7 @@ struct WsHooks {
     std::function<bool()> waiting;
     // Only after a fully correlated batch response. Failures also trigger recovery.
     std::function<void(WsOrders&, std::string_view, std::int64_t)> cancel_error;
+
     unsigned sources=1;
     WsLoopOptions loop{};
 };

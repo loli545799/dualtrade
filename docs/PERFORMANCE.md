@@ -561,7 +561,7 @@ R1 复用 `run` 的影子端口和 imbalance 策略。五档重算或 400 档跟
 ```sh
 set -eu
 : "${ARCHIVE:?set the archive directory}"
-out=$(mktemp -d /data/new/replay.XXXXXXXX)
+out=$(mktemp -d)
 mkdir -p "$out/tmp"
 export TMPDIR="$out/tmp"
 git worktree add --detach "$out/before" fcd7faf

@@ -86,7 +86,7 @@ void MatchingEngine::on_book(const DepthBook& book, BookEvent event) {
         for (auto& [price, queue] : resting) {
             const auto visible = book.size_at(side, price);
             Fixed removed = std::max<Fixed>(0, queue.external - visible);
-            if (removed) queue.reductions.emplace_back(book.timestamp(), removed);
+            if (removed) queue.remember(book.timestamp(),removed);
             // Missing external quantity is treated as cancellations from the
             // back. Only actual trade prints produce a passive fill.
             for (auto it = queue.fifo.rbegin(); removed && it != queue.fifo.rend(); ++it) {
@@ -184,7 +184,7 @@ void MatchingEngine::on_trade(const Trade& t) {
             // our queue position a second time.
             while (left && px == t.price && !q.reductions.empty()) {
                 auto& removed = q.reductions.front().second;
-                auto accounted = std::min(left, removed);
+                auto accounted = Fixed(std::min<__int128_t>(left,removed));
                 left -= accounted;
                 removed -= accounted;
                 if (!removed) q.reductions.pop_front();

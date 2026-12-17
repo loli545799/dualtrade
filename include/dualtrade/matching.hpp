@@ -2,6 +2,7 @@
 #include "depth.hpp"
 #include "manager.hpp"
 #include <boost/static_string.hpp>
+#include <algorithm>
 #include <list>
 #include <map>
 #include <memory_resource>
@@ -29,7 +30,21 @@ class MatchingEngine {
         Fixed external{};
         // Public book updates and individual prints travel on separate sockets.
         // Remember depth reductions until trade timestamps pass their watermark.
-        std::pmr::list<std::pair<std::int64_t, Fixed>> reductions;
+        static constexpr unsigned history=64;
+        static_assert(history*safety::working<=1024);
+        std::pmr::list<std::pair<std::int64_t,__int128_t>> reductions;
+        void remember(std::int64_t at,Fixed amount) {
+            if (reductions.size()==history) {
+                // Use the later watermark. Late prints may be discounted
+                // conservatively, but this never moves FIFO ahead quantities.
+                auto oldest=reductions.front();
+                reductions.pop_front();
+                auto& next=reductions.front();
+                next.first=std::max(oldest.first,next.first);
+                next.second+=oldest.second;
+            }
+            reductions.emplace_back(at,amount);
+        }
         explicit Queue(std::pmr::memory_resource* resource) : fifo(resource), reductions(resource) {}
     };
     struct Visible {

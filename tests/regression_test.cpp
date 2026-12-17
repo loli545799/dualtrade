@@ -1,4 +1,5 @@
 #include "strategy_engine.hpp"
+#include "count_allocations.hpp"
 #include "paper_port.hpp"
 #include "dualtrade/runner.hpp"
 #include "ws_fixture.hpp"
@@ -497,6 +498,35 @@ void recording(bool overflow) {
     std::filesystem::remove(file);
     std::filesystem::remove(path);
 }
+void reductions() {
+    auto m=Market(Venue::okx_spot).public_feed();
+    Rules rules{unit,1,1,unit};
+    MatchingEngine match(m,rules);
+    match.reserve_orders(8,8);
+    match.prime();
+    DepthBook book(m);
+    auto t=Clock::now();
+    Level bid{100*unit,20000,1},ask{101*unit,unit,1};
+    auto start=book.apply_levels({m,true,-1,1,1000,{&bid,1},{&ask,1},t});
+    match.on_book(book,start);
+    auto order=materialize({Side::buy,bid.price,unit,OrderType::post_only},placeholder);
+    match.post(book,order,1000);
+    Count alloc;
+    count(alloc,[&] {
+        for (int i=1;i<=16000;++i) {
+            --bid.size;
+            auto update=book.apply_levels({m,false,i,i+1,1000+i,{&bid,1},{},t});
+            match.on_book(book,update);
+        }
+    });
+    CHECK(!alloc.calls);
+    // A late trade behind the decrements must not advance us twice.
+    match.on_trade({1,1001,Side::sell,bid.price,16000,m.key()});
+    match.on_trade({2,17001,Side::sell,bid.price,4000,m.key()});
+    CHECK(match.fills().empty());
+    match.on_trade({3,17002,Side::sell,bid.price,1,m.key()});
+    CHECK(match.fills().size()==1 && match.fills().front().size==1);
+}
 } // namespace
 
 int main(int argc,char** argv) try {
@@ -513,6 +543,7 @@ int main(int argc,char** argv) try {
     else if (test=="fill_value") fill_value();
     else if (test=="epochs") epochs();
     else if (test.starts_with("record_")) recording(test=="record_loss");
+    else if (test=="reductions") reductions();
     else matching(test);
     std::cout<<"PASS "<<test<<'\n';
 } catch (const std::exception& e) {

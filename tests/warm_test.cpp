@@ -1,4 +1,6 @@
 #include "warm_path.hpp"
+#include "signal_warmup.hpp"
+#include "strategy_engine.hpp"
 #include "shadow.hpp"
 #include <random>
 #include "dualtrade/journal.hpp"
@@ -90,15 +92,37 @@ void exercise(Venue v,Sandbox& sandbox) {
     auto source=std::string(frame);
     warm.remember(source);
     source.clear(); // cache must own a copy, as the Beast read buffer is reused
+    strategy::SignalWarmup signals(http.m,rules);
+    signals.remember(frame);
+    auto data=std::make_unique<strategy::Metrics>();
+    strategy::ShadowPort output(http.m,rules);
+    std::atomic<bool> kill{};
+    strategy::Engine<strategy::Imbalance,strategy::ShadowPort> owner(http.m,rules,{},output,*data,kill);
+    owner.d.position.net=unit;
+    owner.serial=7;
+    owner.d.strategy.bid=2;
+    owner.d.strategy.ask=1;
+    Quote q;
+    CHECK(try_quote(http.m,frame,q)==WireStatus::ok);
+    auto qty=owner.d.strategy.warm(q,rules).size;
+    auto parent=owner.parents.submit({1,strategy::Algorithm::twap,Side::buy,qty,q.bid,0,
+        q.received,q.received+1s,1,1,false},q,rules,q.received);
+    CHECK(parent);
+    parent->placed(7,parent->plan(q.received,q,rules));
     Count hot;
     count(hot,[&] {
         CHECK(warm.warm());
         for (int i=0;i<1000;++i) {
+            CHECK(signals.run(std::as_const(owner.d.strategy)));
             warm.remember(frame);
             CHECK(warm.warm());
         }
     });
     CHECK(!hot.calls && warm.runs()==1001 && warm.skipped()==1);
+    CHECK(owner.serial==7 && owner.d.position.net==unit && owner.d.strategy.bid==2 &&
+          owner.d.strategy.ask==1 && !kill && owner.d.intents.values().empty());
+    CHECK(parent->children==1 && parent->working==qty && parent->child==7 && !parent->filled &&
+          parent->phase==strategy::Phase::working && output.bytes().empty());
     using S=profile::ShadowStats;
     auto stats=std::make_unique<S>();
     profile::ShadowPath path(http.m,rules,2,*stats);

@@ -1,6 +1,6 @@
 #include "dualtrade/ws_orders.hpp"
 #include "ws_fixture.hpp"
-#include "../strategies/sample.hpp"
+#include "../src/strategy_engine.hpp"
 #include "count_allocations.hpp"
 #include <charconv>
 #include <sstream>
@@ -53,26 +53,28 @@ int main(int argc,char** argv) {
     ClientId id(fixtures::id);
     LatencyLog log(repetitions);
     Fixed hash=0;
-    strategy::Sample sample({});
-    strategy::Intents out;
-    DepthBook book(m);
-    PositionBook pos;
-    Clock::time_point timer{};
+    rules.inst_id_code=1234;
+    std::atomic<bool> stop{};
+    auto metrics=std::make_unique<strategy::Metrics>();
+    strategy::ShadowPort port(m,rules);
+    strategy::Engine<strategy::Sample,strategy::ShadowPort> engine(m,rules,{},port,*metrics,stop);
+    engine.observing=true;
     auto measure=[&] {
         Quote q;
         auto start=Clock::now();
         if (try_quote(m,fixtures::okx_frame,q)!=WireStatus::ok) std::abort();
-        Order order;
         if (framework) {
-            out.clear();
-            strategy::Context c(q.received,rules,q,book,pos,{},strategy::TradingStatus{strategy::Block::none},out,timer);
-            sample.on_quote(c,q);
-            order=strategy::materialize(out.values().front().child,id);
-            if (order_error(m,order,rules,q,q.received)) std::abort();
-        } else order=sample_order(m,rules,q,id);
-        auto decision=Clock::now();
-        log.add({start,q.received,decision,{}});
-        hash+=order.size;
+            engine.quote(q,q.received,start,start);
+            auto out=engine.d.intents.values();
+            if (out.size()!=1 || engine.failed || metrics->rejected) std::abort();
+            log.add({start,q.received,engine.decision,{}});
+            hash+=out.front().child.size;
+        } else {
+            auto order=sample_order(m,rules,q,id);
+            auto decision=Clock::now();
+            log.add({start,q.received,decision,{}});
+            hash+=order.size;
+        }
     };
     for (int i=0;i<1024;++i) measure();
     log=LatencyLog(repetitions);

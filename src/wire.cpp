@@ -1,7 +1,25 @@
 #include "wire.hpp"
+#include "okx_scan.hpp"
 #include "dualtrade/builtin.hpp"
 namespace dt {
 WireStatus try_quote(const Market& m,std::string_view frame,Quote& out) {
+#ifndef DT_DOM_ONLY
+    if (okx(m)) {
+        if (frame=="pong") return WireStatus::control;
+        Quote q;
+        if (scan::quote(m,frame,q)) {
+            q.received=Clock::now();
+            q.source=m.key();
+            out=q;
+            return WireStatus::ok;
+        }
+        ++scan::quote_fallbacks;
+    }
+#endif
+    return scan::dom_quote(m,frame,out);
+}
+
+WireStatus scan::dom_quote(const Market& m,std::string_view frame,Quote& out) {
     if (frame=="pong") return WireStatus::control;
     unsigned char scratch[8192];
     json::monotonic_resource arena(scratch);

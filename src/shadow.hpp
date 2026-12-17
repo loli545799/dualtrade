@@ -1,6 +1,7 @@
 #pragma once
 #include "dualtrade/runner.hpp"
 #include "histogram.hpp"
+#include "okx_scan.hpp"
 #include "twin.hpp"
 
 namespace dt::profile {
@@ -15,7 +16,7 @@ struct ShadowStats {
         "depth-total","rows","idle-lt100us","idle-100us-1ms","idle-1-10ms","idle-10-100ms","idle-ge100ms"};
     std::array<Histogram<>,stages> dist;
     Histogram<true> bbo_wall,book_wall;
-    std::uint64_t zero{},present{},gaps{},bbo_rx{},book_rx{};
+    std::uint64_t zero{},present{},gaps{},bbo_rx{},book_rx{},bbo_fallbacks{};
     void merge(const ShadowStats& other) {
         for (unsigned i=0;i<stages;++i) dist[i].merge(other.dist[i]);
         bbo_wall.merge(other.bbo_wall);
@@ -25,13 +26,14 @@ struct ShadowStats {
         gaps+=other.gaps;
         bbo_rx+=other.bbo_rx;
         book_rx+=other.book_rx;
+        bbo_fallbacks+=other.bbo_fallbacks;
     }
     void print(std::ostream& out,std::string_view symbol) const {
         for (unsigned i=0;i<stages;++i) dist[i].print(out,symbol,names[i]);
         bbo_wall.print(out,symbol,"bbo-wall");
         book_wall.print(out,symbol,"book-wall");
         out<<"INPUT "<<symbol<<" bbo_rx="<<bbo_rx<<" book_rx="<<book_rx<<" checksum_present="<<present
-           <<" checksum_zero="<<zero<<" gaps="<<gaps<<'\n';
+           <<" checksum_zero="<<zero<<" bbo_fallbacks="<<bbo_fallbacks<<" gaps="<<gaps<<'\n';
     }
     static unsigned bucket(Clock::duration idle) {
         return idle0+(idle>=100us)+(idle>=1ms)+(idle>=10ms)+(idle>=100ms);
@@ -73,6 +75,7 @@ public:
     WireStatus quote(unsigned source,std::string_view frame,Clock::time_point t0,
                      Clock::time_point prior,bool observing) {
         Quote q;
+        const auto before=scan::quote_fallbacks;
         auto result=try_quote(market_,frame,q);
         if (result!=WireStatus::ok) return result;
         bbo.accept(source,q.sequence,{},false,t0,q,[&](const Quote& value,auto read){
@@ -92,7 +95,10 @@ public:
             }
             return true;
         });
-        if (observing) ++stats_.bbo_rx;
+        if (observing) {
+            ++stats_.bbo_rx;
+            stats_.bbo_fallbacks+=scan::quote_fallbacks-before;
+        }
         return result;
     }
 

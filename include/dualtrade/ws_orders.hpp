@@ -110,7 +110,12 @@ public:
     Clock::time_point earliest() const { return earliest_; }
 };
 
+namespace strategy {class OkxWsPort;}
 class WsOrders {
+    friend class strategy::OkxWsPort;
+    friend struct RiskProbe;
+    // Only the strategy gateway may supply the process admission timestamp.
+    Block stage_at(Action,const Order&,const Quote&,Clock::time_point admitted);
     Gateway& gateway_;
     WsOrderCodec codec_;
     std::unique_ptr<WsWriteQueue> owned_;
@@ -157,7 +162,9 @@ public:
         kill_=kill;
         place_tokens_=&places; cancel_tokens_=&cancels;
     }
-    bool stage(Action,const Order&,const Quote&);
+    bool stage(Action action,const Order& order,const Quote& quote) {
+        return stage_at(action,order,quote,Clock::now())==Block::none;
+    }
     void pump();
     struct Failure {ClientId id; Action action; std::int64_t code;};
     std::array<Failure,safety::batch_size> failures{};

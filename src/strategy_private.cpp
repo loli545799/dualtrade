@@ -141,14 +141,17 @@ void OkxWsPort::service() {
         group_.fail(*channel_,std::make_exception_ptr(ApiError("order response timeout")));
 }
 Block OkxWsPort::place(const Order& o,const Quote& q) noexcept {
-    if (!connected() || closing_ || setup_.kill.load() || !gateway_.preparation_current(Clock::now()))
+    auto admitted=Clock::now();
+    if (!connected() || closing_ || setup_.kill.load() || !gateway_.preparation_current(admitted))
         return Block::recovering;
     if (used_>=ids_.size() || std::string_view(o.id)!=ids_[used_]) return Block::capacity;
     auto amount=gross(o.price,o.size,rules_.contract);
     auto id=used_+1;
-    if (!setup_.risk.admit(setup_.index,amount,Clock::now(),id)) return Block::risk;
+    if (!setup_.risk.admit(setup_.index,amount,admitted,id)) return Block::risk;
+    Block result=Block::invalid;
     try {
-        if (!setup_.kill.load() && router_->stage(Action::place,o,q)) {
+        result=router_->stage_at(Action::place,o,q,admitted);
+        if (result==Block::none) {
             ++used_;
             return Block::none;
         }
@@ -160,13 +163,14 @@ Block OkxWsPort::place(const Order& o,const Quote& q) noexcept {
         }
     }
     setup_.risk.settle(setup_.index,0,State::rejected,id);
-    return Block::invalid;
+    return result;
 }
 Block OkxWsPort::cancel(const Order& order) noexcept {
     auto i=index(order.id);
     if (!connected() || i==used_) return Block::recovering;
     try {
-        if (!router_->stage(Action::cancel,order,{})) return Block::invalid;
+        auto result=router_->stage_at(Action::cancel,order,{},Clock::now());
+        if (result!=Block::none) return result;
         deadlines_[i]=Clock::now()+WsRequests::timeout;
         return Block::none;
     } catch (...) {

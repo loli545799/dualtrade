@@ -9,7 +9,7 @@ using Time=Clock::time_point;
 using Id=std::uint64_t;
 enum class Channel { bbo,books,trades,orders };
 enum class Health { live,stale,gap,resync };
-enum class Block { none,recovering,risk,stale,stopping,invalid,capacity,unknown };
+using dt::Block;
 struct FeedStatus {Channel channel; Health state; Time at;};
 struct TradingStatus {
     Block reason{Block::stale};

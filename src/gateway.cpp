@@ -208,16 +208,24 @@ void Gateway::validate_place(const Order& order, const Quote& quote) const {
     if (now < next_order_) throw std::runtime_error("demo placement limit (5/s)");
 }
 
-void Gateway::register_place(const Order& order) {
+Block Gateway::check_admission(const Order& o,const Quote& q,Clock::time_point at) const noexcept {
+    if (recovery_required_ || !preparation_current(at)) return Block::recovering;
+    if (orders_.find(o.id) || q.source!=api_.market.key()) return Block::invalid;
+    if (at<next_order_) return Block::risk;
+    if (q.received>at || q.received<at-safety::stale) return Block::stale;
+    return order_error(api_.market,o,rules_,q,at) ? Block::invalid : Block::none;
+}
+
+void Gateway::register_place(const Order& order,Clock::time_point admitted) {
     orders_.submit(order);
-    next_order_ = Clock::now() + safety::interval;
+    next_order_ = admitted + safety::interval;
 }
 
 Report Gateway::place(const Order& order, const Quote& quote) {
     validate_place(order, quote);
     // Build before recording the attempt. Any send error after this point is ambiguous.
     auto request = sign(api_.market, keys_, Action::place, order, now_ms() + offset_);
-    register_place(order);
+    register_place(order,Clock::now());
     try {
         auto reply = api_.http.send(request);
         auto report = parse_report(api_.market, Action::place, order, reply);

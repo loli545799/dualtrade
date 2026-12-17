@@ -25,16 +25,25 @@ void MatchingEngine::check_book(const DepthBook& book) const {
     ensure(synchronized(book),"unsynchronized paper book");
 }
 
-bool MatchingEngine::try_place(const DepthBook& book,const Order& o,std::int64_t placed_ms,Clock::time_point now) {
-    // The owner checks freshness once. A second clock read between validation
-    // and matching could turn a normal stale rejection into an exception.
-    if (!synchronized(book) || o.reduce_only || order_error(market_,o,rules_,book.top(),now) ||
-        orders_.find(o.id) || orders_.active_size()>=safety::working || orders_.size()>=safety::pool ||
-        (o.side==Side::buy ? !asks_.empty() && o.price>=asks_.begin()->first
-                          : !bids_.empty() && o.price<=bids_.begin()->first)) return false;
-    if (o.type==OrderType::post_only) rest(book,o,placed_ms,nullptr);
-    else sweep(book,o);
-    return true;
+Block MatchingEngine::try_place(const DepthBook& book,const Order& o,const Quote& q,Clock::time_point now) {
+    if (!synchronized(book)) return Block::recovering;
+    if (q.received>now || q.received<now-safety::stale || book.top().received<now-safety::stale)
+        return Block::stale;
+    if (o.reduce_only || order_error(market_,o,rules_,q,now) || orders_.find(o.id)) return Block::invalid;
+    if (orders_.size()>=safety::pool) return Block::capacity;
+    if (orders_.active_size()>=safety::working) return Block::risk;
+    if (o.side==Side::buy ? !asks_.empty() && o.price>=asks_.begin()->first
+                         : !bids_.empty() && o.price<=bids_.begin()->first) return Block::invalid;
+    if (o.type==OrderType::post_only) {
+        // Validate against the strategy BBO. The matching book can differ
+        // on the other socket, in which case a passive order cannot rest.
+        auto top=book.top();
+        if (o.side==Side::buy ? o.price>=top.ask : o.price<=top.bid) {
+            orders_.submit(o);
+            orders_.apply(o,{State::canceled,0});
+        } else rest(book,o,q.exchange_ms,nullptr);
+    } else sweep(book,o);
+    return Block::none;
 }
 
 void MatchingEngine::disconnect() noexcept {

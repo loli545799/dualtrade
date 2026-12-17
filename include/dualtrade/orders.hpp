@@ -6,6 +6,10 @@
 
 namespace dt {
 enum class Side { buy, sell };
+enum class Block { none,recovering,risk,stale,stopping,invalid,capacity,unknown };
+constexpr bool temporary(Block b) noexcept {
+    return b==Block::risk || b==Block::stale || b==Block::recovering;
+}
 enum class OrderType { post_only, limit, ioc, fok };
 constexpr std::string_view name(OrderType type) noexcept {
     switch (type) {
@@ -43,6 +47,7 @@ struct Report {
     boost::static_string<20> fee_ccy{};
     bool has_fee{};
     __int128_t value{}; // cumulative price * quantity, scale 1e16
+    Block local_rejection{}; // Set only for a proven unsent order.
 
 };
 struct Keys {

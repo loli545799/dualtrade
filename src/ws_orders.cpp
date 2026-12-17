@@ -265,7 +265,7 @@ void WsOrders::enqueue(Action action, const Order& o, const Quote* quote) {
         codec_.encode(msg, action, o, now);
         pending_.start(action, o.id, Clock::now());
         if (action == Action::place) {
-            try { gateway_.register_place(o); }
+            try { gateway_.register_place(o,Clock::now()); }
             catch (...) {
                 --pending_.size_; // start appended the last slot, still unpublished
                 pending_.recompute();
@@ -277,29 +277,41 @@ void WsOrders::enqueue(Action action, const Order& o, const Quote* quote) {
     publish(idle);
 }
 
-bool WsOrders::stage(Action action,const Order& o,const Quote& q) {
-    if (!place_tokens_ || !cancel_tokens_ || !ready() || staged_.full()) return false;
-    check_session();
-    auto ms=now_ms()+gateway_.offset_;
-    auto* entry=gateway_.orders_.find(o.id);
+Block WsOrders::stage_at(Action action,const Order& o,const Quote& q,Clock::time_point admitted) {
+    if (!place_tokens_ || !cancel_tokens_ || !ready() ||
+        gateway_.rules_.inst_id_code!=codec_.instrument_) return Block::recovering;
+    if (staged_.full()) return Block::risk;
+    const auto ms=now_ms()+gateway_.offset_;
     if (action==Action::place) {
-        if (stopping_ || (kill_ && kill_->load()) || entry || q.exchange_ms<ms-2000 || q.exchange_ms>ms+250) return false;
-        gateway_.validate_place(o,q);
-        gateway_.register_place(o);
-    } else if (action!=Action::cancel || !entry || terminal(entry->report.state)) return false;
-    return staged_.push(action,o,Clock::now(),ms+1500);
+        if (stopping_ || (kill_ && kill_->load())) return Block::risk;
+        if (q.exchange_ms<ms-2000 || q.exchange_ms>ms+250) return Block::stale;
+        auto reason=gateway_.check_admission(o,q,admitted);
+        if (reason!=Block::none) return reason;
+        gateway_.register_place(o,admitted);
+    } else {
+        auto* entry=gateway_.orders_.find(o.id);
+        if (action!=Action::cancel || !entry || terminal(entry->report.state)) return Block::invalid;
+    }
+    // One owner checked capacity above. No concurrent push can fill this slot.
+    staged_.push(action,o,Clock::now(),ms+1500);
+    return Block::none;
 }
 
 void WsOrders::pump() {
     if (!ready() || !writes_.empty()) return;
+    const auto exchange_now=now_ms()+gateway_.offset_;
     while (staged_.size()) {
         auto& row=staged_.front();
         auto& entry=gateway_.orders_.at(row.order.id);
         if (row.action==Action::place && (stopping_ || (kill_ && kill_->load()) ||
-            now_ms()+gateway_.offset_>=row.expires)) {
+            exchange_now>=row.expires)) {
             // Nothing was published to Beast. A late callback cannot send
             // this ID and no outside order can be canceled on its behalf.
-            if (entry.report.state==State::unknown) gateway_.orders_.apply(entry.order,{State::rejected,0});
+            if (entry.report.state==State::unknown) {
+                Report rejected{State::rejected,0};
+                rejected.local_rejection=exchange_now>=row.expires ? Block::stale : Block::risk;
+                gateway_.orders_.apply(entry.order,rejected);
+            }
             staged_.pop(1);
         } else if (row.action==Action::cancel && terminal(entry.report.state)) staged_.pop(1);
         else break;
@@ -310,11 +322,7 @@ void WsOrders::pump() {
     if (pending_.size()>=limit) return;
     auto rows=staged_.next(batch_.count ? 1 : limit-pending_.size());
     auto now=Clock::now();
-    if (action==Action::place && (gateway_.recovery_required() ||
-        now_ms()+gateway_.offset_>=rows.front().expires)) {
-        gateway_.recovery_required_=true;
-        throw ApiError("expired staged placement");
-    }
+    if (action==Action::place && gateway_.recovery_required()) return;
     auto& tokens=action==Action::place ? *place_tokens_ : *cancel_tokens_;
     if (!tokens.take(rows.size(),now)) return;
     if (action==Action::cancel && rows.size()>1) {

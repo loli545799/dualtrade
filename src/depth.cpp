@@ -295,6 +295,7 @@ BookEvent DepthBook::try_levels_at(const BookUpdate& u,Clock::time_point now) {
         if (!ready() || u.previous!=seq_) { reset(); return BookEvent::gap; }
         if (u.next==u.previous) {
             if (!u.bids.empty() || !u.asks.empty()) return bad();
+            received_=std::max(received_,u.received);
             return BookEvent::heartbeat;
         }
     }

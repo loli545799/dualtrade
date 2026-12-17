@@ -51,9 +51,11 @@ template<Strategy S,ExecutionPort P> struct Engine {
     Block check(const Order& o) const noexcept {
         if (!d.status.ready()) return d.status.reason;
         if (kill.load(std::memory_order_relaxed) || failed) return Block::risk;
+        if (d.quote.received>now || d.quote.received<now-safety::stale) return Block::stale;
         if (order_error(d.market,o,d.rules,d.quote,now)) return Block::invalid;
         if constexpr (!P::shadow) {
-            if (d.active>=slots.size() || serial>=d.params.pool) return Block::capacity;
+            if (serial>=d.params.pool) return Block::capacity;
+            if (d.active>=slots.size()) return Block::risk;
             if (now<next) return Block::risk;
             using I=__int128_t;
             I exposure=o.side==Side::buy ? I(d.position.net) : -I(d.position.net);
@@ -142,13 +144,16 @@ template<Strategy S,ExecutionPort P> struct Engine {
         }
         std::int64_t code{};
         if constexpr (requires {port.error(s.order.id);}) code=port.error(s.order.id);
+        const bool local=current.local_rejection!=Block::none;
+        if (local) code=std::int64_t(current.local_rejection);
         auto kind=delta ? ExecKind::fill : current.state==State::rejected ? ExecKind::reject :
                   current.state==State::accepted ? ExecKind::ack : ExecKind::update;
         defer(ExecEvent{kind,w.id,w.parent,current.state,current.filled,delta ? delta->price : 0,
             delta ? delta->size : 0,current.average,current.fee,code,
-            delta && current.fill_time ? current.fill_time : update_ms,delta && delta->derived,false});
+            delta && current.fill_time ? current.fill_time : update_ms,delta && delta->derived,local});
         if (auto p=parents.find(w.parent)) {
             if (!p->update(w.id,s.report,current)) return fail();
+            if (temporary(current.local_rejection)) p->retry=now+safety::interval;
             defer(p->event(p->phase==Phase::done ? ParentKind::done : ParentKind::progress));
         }
         s.report=current;

@@ -96,7 +96,10 @@ bool Parent::update(Id id,const Report& previous,const Report& current) noexcept
         working=0;
         if (filled==request.quantity) {reason=Reason::filled; phase=Phase::done;}
         else if (phase==Phase::canceling) phase=Phase::done;
-        else if (current.state==State::rejected) stop(Reason::failed);
+        else if (current.state==State::rejected) {
+            if (temporary(current.local_rejection)) slice=0;
+            else stop(Reason::failed);
+        }
     }
     return true;
 }

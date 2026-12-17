@@ -37,7 +37,8 @@ class Gateway {
     Clock::time_point next_order_{};
     Reply call(Action, const Order&);
     void validate_place(const Order&, const Quote&) const;
-    void register_place(const Order&);
+    Block check_admission(const Order&,const Quote&,Clock::time_point) const noexcept;
+    void register_place(const Order&,Clock::time_point);
     Report reconcile(const Order&, Report previous, bool closing);
 public:
     Gateway(PublicApi api, Keys keys);

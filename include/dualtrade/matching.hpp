@@ -75,7 +75,7 @@ public:
     void disconnect() noexcept;
     void post(const DepthBook&, const Order&, std::int64_t placed_ms);
     Report ioc(const DepthBook&, const Order&);
-    bool try_place(const DepthBook&,const Order&,std::int64_t placed_ms,Clock::time_point);
+    Block try_place(const DepthBook&,const Order&,const Quote&,Clock::time_point);
     Report cancel(std::string_view id);
     const OrderManager& orders() const { return orders_; }
     const auto& fills() const { return fills_; }

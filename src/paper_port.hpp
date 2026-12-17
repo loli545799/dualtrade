@@ -35,8 +35,7 @@ public:
     }
     Block place(const Order& order,const Quote& q) noexcept {
         match_.clear_fills();
-        return book_ && match_.try_place(*book_,order,q.exchange_ms,Clock::now()) ?
-            Block::none : Block::invalid;
+        return book_ ? match_.try_place(*book_,order,q,Clock::now()) : Block::recovering;
     }
     Block cancel(const Order& o) noexcept {
         auto entry=find(o.id);

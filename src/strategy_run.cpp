@@ -1,5 +1,6 @@
 #include "strategy_run.hpp"
 #include "strategy_engine.hpp"
+#include "paper_port.hpp"
 #include "okx_group.hpp"
 #include <iostream>
 #include <syncstream>
@@ -108,6 +109,7 @@ template<Strategy S,class Port> struct Feed {
                 auto event=engine.d.book.try_levels(p.view(market));
                 if (event==BookEvent::gap || event==BookEvent::malformed) return false;
                 if (event==BookEvent::heartbeat) return true;
+                if constexpr (Port::paper) port.on_book(engine.d.book,event);
                 if (engine.observing) {
                     engine.now=Clock::now();
                     engine.callback(event,p.na+p.nb);
@@ -128,6 +130,8 @@ template<Strategy S,class Port> struct Feed {
             auto result=prints.accept(i,t.id,{},false,Clock::now(),t,[&](const Trade& row,Time) {
                 if (engine.observing) {
                     engine.now=Clock::now();
+                    if constexpr (Port::paper) port.on_trade(row);
+                    engine.collect();
                     engine.callback(row);
                     engine.drain();
                 }
@@ -198,6 +202,21 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
                     e.stopping=true;
                     e.tick(Clock::now());
                     for (auto& p:e.parents.all()) p.print(out,f->market.symbol);
+                    if constexpr (!Port::shadow) {
+                        for (unsigned i=0;i<e.serial;++i) {
+                            auto id=f->port.key(i);
+                            auto entry=f->port.find(id);
+                            out<<"CHILD "<<f->market.symbol<<" id="<<id<<" parent="<<(entry ? entry->order.parent : 0)
+                               <<" status="<<(entry ? name(entry->report.state) : "unknown")
+                               <<" side="<<(entry && entry->order.side==Side::sell ? "sell":"buy")
+                               <<" filled="<<format(entry ? entry->report.filled : 0)
+                               <<" avg="<<format(entry ? entry->report.average : 0)
+                               <<" fee="<<signed_format(entry ? entry->report.fee : 0)<<'\n';
+                        }
+                        out<<"POSITION "<<f->market.symbol<<" net="<<signed_format(e.d.position.net)
+                           <<" avg="<<format(e.d.position.average)<<" realized="<<signed_format(e.d.position.realized)
+                           <<" fees="<<signed_format(e.d.position.quote_fees)<<" active="<<e.d.active<<'\n';
+                    }
                     e.metrics.print(out,f->market.symbol);
                     if (e.failed) throw ApiError("strategy failure");
                 }
@@ -215,8 +234,11 @@ template<Strategy S,class Port> void observe(std::span<const Symbol> symbols,con
 }
 }
 void run(std::span<const Symbol> symbols,const Options& o,const Keys* keys) {
-    if (!o.lanes.shadow || keys || o.paper) throw ApiError("expected shadow port");
-    if (!Registry::visit(o.strategy,[&]<class S>{observe<S,ShadowPort>(symbols,o);}))
+    if (keys || o.lanes.shadow==o.paper) throw ApiError("expected public port");
+    if (!Registry::visit(o.strategy,[&]<class S>{
+            if (o.paper) observe<S,PaperPort>(symbols,o);
+            else observe<S,ShadowPort>(symbols,o);
+        }))
         throw std::invalid_argument("unknown strategy");
 }
 } // namespace dt::strategy

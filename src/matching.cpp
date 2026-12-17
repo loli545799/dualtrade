@@ -85,6 +85,10 @@ void MatchingEngine::post(const DepthBook& book, const Order& o, std::int64_t pl
     ensure(o.side == Side::buy ? asks_.empty() || o.price < asks_.begin()->first
                                : bids_.empty() || o.price > bids_.begin()->first,
            "order crosses another local order");
+    rest(book,o,placed_ms,nullptr);
+}
+void MatchingEngine::rest(const DepthBook& book,const Order& o,std::int64_t placed_ms,
+                          const ManagedOrder* existing) {
     const auto visible = book.size_at(o.side, o.price);
     auto post_at = [&](auto& levels) {
         auto [pos, created] = levels.try_emplace(o.price,&pool_);
@@ -98,7 +102,7 @@ void MatchingEngine::post(const DepthBook& book, const Order& o, std::int64_t pl
             auto [index, added] = resting_.try_emplace(boost::static_string<26>(o.id),it);
             ensure(added,"duplicate client ID");
             try {
-                it->entry = &orders_.submit(o);
+                it->entry = existing ? existing : &orders_.submit(o);
             } catch (...) {
                 resting_.erase(index);
                 throw;
@@ -112,7 +116,7 @@ void MatchingEngine::post(const DepthBook& book, const Order& o, std::int64_t pl
     };
     if (o.side == Side::buy) post_at(bids_);
     else post_at(asks_);
-    orders_.apply(o, {State::live, 0});
+    if (!existing || !existing->report.filled) orders_.apply(o,{State::live,0});
 }
 
 void MatchingEngine::execute(const ManagedOrder& entry, Fixed price, Fixed size, bool maker, std::int64_t ts) {
@@ -128,7 +132,16 @@ void MatchingEngine::execute(const ManagedOrder& entry, Fixed price, Fixed size,
         fee = Fixed(charge);
     }
     fills_.push_back({boost::static_string<26>(o.id),price,size,fee,maker,ts});
-    orders_.apply(o, {cumulative == o.size ? State::filled : State::partial, cumulative});
+    Report report{cumulative==o.size ? State::filled : State::partial,cumulative};
+    report.value=entry.report.value+__int128_t(price)*size;
+    report.average=Fixed(report.value/cumulative);
+    report.fill_price=price;
+    report.fill_size=size;
+    report.fill_time=ts;
+    report.fee=entry.report.fee-fee;
+    report.fee_ccy="USDT";
+    report.has_fee=true;
+    orders_.apply(o,report);
 }
 
 void MatchingEngine::on_trade(const Trade& t) {
@@ -186,7 +199,23 @@ Report MatchingEngine::ioc(const DepthBook& book, const Order& o) {
     const auto& entry = orders_.submit(o);
     const bool buy = o.side == Side::buy;
     auto& spent = buy ? spent_asks_ : spent_bids_;
-    for (auto level : book.levels(buy ? Side::sell : Side::buy)) {
+    auto levels=book.levels(buy ? Side::sell : Side::buy);
+    if (o.type==OrderType::fok) {
+        auto left=o.size;
+        for (auto level:levels) {
+            if (buy ? level.price>o.price || (!asks_.empty() && asks_.begin()->first<=level.price)
+                    : level.price<o.price || (!bids_.empty() && bids_.begin()->first>=level.price)) break;
+            auto it=spent.find(level.price);
+            auto consumed=it==spent.end() ? 0 : it->second.consumed;
+            left-=std::min(left,std::max<Fixed>(0,level.size-consumed));
+            if (!left) break;
+        }
+        if (left) {
+            orders_.apply(o,{State::canceled,0});
+            return entry.report;
+        }
+    }
+    for (auto level : levels) {
         if (buy ? level.price > o.price : level.price < o.price) break;
         if (buy ? !asks_.empty() && asks_.begin()->first <= level.price
                 : !bids_.empty() && bids_.begin()->first >= level.price) break;
@@ -198,7 +227,8 @@ Report MatchingEngine::ioc(const DepthBook& book, const Order& o) {
         v.consumed += amount;
         if (terminal(entry.report.state)) return entry.report;
     }
-    orders_.apply(o, {State::canceled, entry.report.filled});
+    if (o.type==OrderType::limit) rest(book,o,book.timestamp(),&entry);
+    else orders_.apply(o,{State::canceled,entry.report.filled});
     return entry.report;
 }
 

@@ -50,6 +50,7 @@ class MatchingEngine {
     const DepthBook* source_{};
     std::uint64_t revision_{};
     std::vector<Fill> fills_;
+    void rest(const DepthBook&,const Order&,std::int64_t,const ManagedOrder*);
     void check_book(const DepthBook&) const;
     void execute(const ManagedOrder&, Fixed price, Fixed size, bool maker, std::int64_t ts);
 public:
@@ -57,7 +58,15 @@ public:
     void reserve_orders(std::size_t total, std::size_t working) {
         orders_.reserve(total, working);
         resting_.reserve(working);
-        fills_.reserve(working);
+        fills_.reserve(working+DepthBook::capacity);
+    }
+    void prime() {
+        // Reserve PMR size classes before starting a bounded paper session.
+        std::array<void*,1024> nodes;
+        for (auto size:{32u,48u,64u,80u,96u,112u,128u,144u,160u}) {
+            for (auto& p:nodes) p=pool_.allocate(size,8);
+            for (auto p:nodes) pool_.deallocate(p,size,8);
+        }
     }
     void on_book(const DepthBook&, BookEvent);
     void on_trade(const Trade&);

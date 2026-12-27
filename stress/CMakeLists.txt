@@ -11,9 +11,9 @@ target_link_libraries(mock_rules_test PRIVATE trading)
 
 # Build every policy-dependent translation unit again. No object sharing,
 # public network transport, CLI entry points, or credential loaders.
-get_target_property(core trading SOURCES)
-list(TRANSFORM core PREPEND "../")
-add_library(loopback STATIC ${core} ../src/strategy_private.cpp ../src/http.cpp ../src/okx_group.cpp)
+list(TRANSFORM DT_OFFLINE_SOURCES PREPEND "../" OUTPUT_VARIABLE core)
+add_library(loopback STATIC ${core} ../src/adapters/okx/strategy_private.cpp
+            ../src/infra/network/http.cpp ../src/adapters/okx/okx_group.cpp)
 target_compile_definitions(loopback PUBLIC DT_BUILD_LOOPBACK)
 target_include_directories(loopback PUBLIC . ../include ../src)
 target_link_libraries(loopback PUBLIC Boost::json OpenSSL::SSL Threads::Threads)

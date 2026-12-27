@@ -1,6 +1,6 @@
 #include "capture.hpp"
-#include "okx_group.hpp"
-#include "affinity.hpp"
+#include "adapters/okx/okx_group.hpp"
+#include "runtime/affinity.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>

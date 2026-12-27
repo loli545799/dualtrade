@@ -1,12 +1,14 @@
 #include "strategy.hpp"
-#include "strategy_market.hpp"
-#include "strategy_private.hpp"
+#include "strategy/strategy_registry.hpp"
+#include "simulation/shadow_port.hpp"
+#include "adapters/okx/strategy_market.hpp"
+#include "adapters/okx/strategy_private.hpp"
 #include <dualtrade/execution.hpp>
 #include <dualtrade/connection_context.hpp>
 #if !defined(DT_LIMITS_LOOPBACK) || !defined(DT_CONTEXT_LOOPBACK) || defined(DT_LIMITS_PRODUCTION) || defined(DT_CONTEXT_PRODUCTION)
 #error "The loopback client requires isolated policies"
 #endif
-#include "../tests/count_allocations.hpp"
+#include "../tests/fixtures/count_allocations.hpp"
 #include <csignal>
 #include <filesystem>
 #include <syncstream>

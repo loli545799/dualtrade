@@ -10,7 +10,8 @@ tree = Path(sys.argv[1] if len(sys.argv) > 1 else 'build-tsan')
 env = {'PATH': os.defpath, 'TSAN_OPTIONS': 'halt_on_error=1'}
 gdb = shutil.which('gdb', path=os.defpath)
 targets = [[name] for name in ('quota_test', 'record_test', 'runner_test', 'close_test', 'twin_test', 'tick_bench', 'hot_paths',
-                                'ws_tests', 'concurrency_tests', 'warm_test', 'live_guard_test')]
+                                'ws_tests', 'concurrency_tests', 'warm_test', 'live_guard_test',
+                                'runtime_boundary_test')]
 targets.append(['control_test','tests/data/strategy.commands'])
 targets.append(['regression_test', 'record_loss'])
 cert_dir = tempfile.TemporaryDirectory()

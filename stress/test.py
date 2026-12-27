@@ -69,8 +69,12 @@ def rate(folder, build, tsan):
 
 
 def graph(build):
-    regular={"trading", "network", "dualtrade", "mock_exchange", "capture_public"}
+    modules={"trading", "dt_core", "dt_market", "dt_oms", "dt_risk", "dt_strategy", "dt_simulation",
+             "dt_runtime", "dt_adapter_binance", "dt_adapter_okx"}
+    regular=modules|{"network", "dualtrade", "mock_exchange", "capture_public"}
     isolated={"loopback", "dualtrade_stress"}
+    production_sources=set()
+    loopback_sources=set()
     seen=set()
     for row in json.loads((build.parent/"compile_commands.json").read_text()):
         args=shlex.split(row["command"])
@@ -88,9 +92,16 @@ def graph(build):
                     break
         if target in regular:
             assert not any(p==HERE or HERE in p.parents for p in paths), row
+            assert "-DDT_BUILD_LOOPBACK" not in args, row
+            if target in modules:
+                production_sources.add(Path(row["file"]).resolve())
         else:
             assert paths.index(HERE)<paths.index(HERE.parent/"include"), row
+            assert "-DDT_BUILD_LOOPBACK" in args, row
+            if target=="loopback":
+                loopback_sources.add(Path(row["file"]).resolve())
     assert seen==regular|isolated, seen
+    assert production_sources <= loopback_sources, production_sources-loopback_sources
     names=subprocess.check_output(["nm","-C", build.parent/"dualtrade"],text=True)
     assert names and not re.search(r"dt::net::(configure|listen_port|leaf)\b", names)
 

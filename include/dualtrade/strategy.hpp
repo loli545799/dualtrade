@@ -1,5 +1,6 @@
 #pragma once
-#include "depth.hpp"
+#include "market/book.hpp"
+#include <dualtrade/execution.hpp>
 #include "position.hpp"
 #include <concepts>
 #include <type_traits>
@@ -116,10 +117,27 @@ template<Strategy... S> struct StrategyRegistry {
         return ((name==S::name && (fn.template operator()<S>(),true)) || ...);
     }
 };
+// A non-shadow order stays addressable through reconnects until settlement.
+// A placement returning Block::unknown uses its original key for recovery.
+template<class Port> concept TrackedOrders=requires(Port& p,Id serial,Order& o,const Report& r) {
+    {p.key(serial)} -> std::convertible_to<std::string_view>;
+    o.id=p.key(serial);
+    {p.connected()} -> std::same_as<bool>;
+    {p.generation()} -> std::unsigned_integral;
+    {p.find(o.id)} -> std::same_as<const ManagedOrder*>;
+    {p.settle(o,r)} -> std::same_as<void>;
+};
+template<class Port> concept PaperFeed=requires(Port& p,const DepthBook& b,const Trade& t) {
+    {p.on_book(b,BookEvent::change)} -> std::same_as<void>;
+    {p.on_trade(t)} -> std::same_as<void>;
+};
 template<class Port> concept ExecutionPort=requires(Port& p,const Order& o,const Quote& q) {
+    typename std::bool_constant<Port::shadow>;
+    typename std::bool_constant<Port::paper>;
     {p.place(o,q)} -> std::same_as<Block>;
     {p.cancel(o)} -> std::same_as<Block>;
-};
+} && !(Port::shadow && Port::paper) &&
+    (Port::shadow || TrackedOrders<Port>) && (!Port::paper || PaperFeed<Port>);
 
 struct Parameters {
     Fixed quantity{},limit{},display{};

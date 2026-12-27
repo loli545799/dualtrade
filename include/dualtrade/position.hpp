@@ -1,5 +1,7 @@
 #pragma once
-#include "orders.hpp"
+#include <dualtrade/trading/order_state.hpp>
+#include "trading/account.hpp"
+#include "core/errors.hpp"
 #include <algorithm>
 
 namespace dt {
@@ -45,11 +47,17 @@ inline std::optional<ExecutionDelta> execution_delta(const Report& from,const Re
 }
 
 // Net mode. Fees remain in their own currency. A spot base fee also
-// changes wallet inventory. P&L is gross of fees and quoted in USDT.
+// changes wallet inventory. P&L is gross of fees in the quote currency.
 struct PositionBook {
     Fixed net{},average{},realized{},quote_fees{},base_fees{};
     bool basis_known=true;
     static PositionBook snapshot(const Market&,const AccountSnapshot&);
+    bool apply_fill(const Market& market,Side side,const ExecutionDelta& d,Fixed contract,
+                    std::string_view fee_currency) noexcept {
+        const bool base=fee_currency==market.base && !market.perpetual();
+        if (d.fee && !base && fee_currency!=market.quote_currency()) return false;
+        return apply(side,d,contract,base);
+    }
     bool apply(Side side,const ExecutionDelta& d,Fixed contract,bool base_fee=false) noexcept {
         using I=__int128_t;
         if (d.price<=0 || d.size<=0 || contract<=0 || net==INT64_MIN) return false;

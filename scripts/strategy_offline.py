@@ -7,9 +7,12 @@ from pathlib import Path
 from statistics import median
 
 
-def jobs(build, tape):
-    for mode, args in (("old", []), ("new", ["--strategy"])):
-        yield "tick", mode, "3", [build/"tick_bench", *args]
+def jobs(build, tape, baseline=None):
+    # With a reference build compare the same strategy on both revisions.
+    # The default still compares sample_order to the strategy in one binary.
+    reference = [baseline/"tick_bench", "--strategy"] if baseline else [build/"tick_bench"]
+    yield "tick", "old", "3", reference
+    yield "tick", "new", "3", [build/"tick_bench", "--strategy"]
     if tape is None:
         return
     bench = build/"strategy_bench"
@@ -62,9 +65,19 @@ def summarize(rows):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, default=Path("build"))
+    parser.add_argument("--baseline-build", type=Path,
+                        help="compare tick_bench --strategy across two builds")
     parser.add_argument("--tape", type=Path, help="also run P1, P2, P3 and P5")
     parser.add_argument("--cold-log", type=Path, help="summarize the separate P4 idle scan")
     args = parser.parse_args()
+    if args.baseline_build:
+        if args.tape or args.cold_log:
+            parser.error("--baseline-build compares only the strategy tick path")
+        for directory in (args.baseline_build, args.build):
+            if not (directory/"tick_bench").is_file():
+                parser.error(f"missing tick_bench in {directory}")
+        if (args.baseline_build/"tick_bench").samefile(args.build/"tick_bench"):
+            parser.error("--baseline-build must reference a distinct tick_bench binary")
     rows = defaultdict(list)
     if args.cold_log:
         for line in args.cold_log.read_text().splitlines():
@@ -76,7 +89,7 @@ def main():
         return
     digests = {}
     for iteration in range(1, 6):
-        for case, mode, cpus, cmd in jobs(args.build, args.tape):
+        for case, mode, cpus, cmd in jobs(args.build, args.tape, args.baseline_build):
             print("RUN", datetime.now(timezone.utc).isoformat(), iteration, case, mode, flush=True)
             output = subprocess.check_output(["taskset", "-c", cpus, *cmd], text=True,
                                              env={"PATH": "/usr/bin:/bin"})
@@ -92,7 +105,7 @@ def main():
         print("TICK_GATE", q, f"old_ns={old} new_ns={new} change_pct={100*(new/old-1):+.3f}")
         passed &= new <= 1.05*old
     if not passed:
-        raise SystemExit("sample regression above 5%")
+        raise SystemExit("tick latency regression above 5%")
 
 
 if __name__ == "__main__":

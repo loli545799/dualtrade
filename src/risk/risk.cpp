@@ -39,19 +39,22 @@ static bool within_deviation(Fixed price,Fixed ref) noexcept {
     const auto diff=price>ref ? price-ref : ref-price;
     return U(diff)*100<=U(ref)*safety::deviation_pct;
 }
-static bool within_cap(Fixed price,Fixed size,Fixed contract,Fixed cap,U& total) noexcept {
-    return size>0 && contract>0 && cap>0 &&
-           !__builtin_mul_overflow(U(price)*U(size),U(contract),&total) && total<=U(cap)*unit*unit;
+// Parent and child admission validate signed inputs before widening them.
+static bool notional_within_cap(Fixed price,Fixed size,Fixed contract,Fixed cap,U& total) noexcept {
+    return !__builtin_mul_overflow(U(price)*U(size),U(contract),&total) && total<=U(cap)*unit*unit;
 }
 bool parent_within_limits(Fixed price,Fixed quantity,Fixed contract,Fixed reference) noexcept {
+    static_assert(safety::parent_cap>0);
     U total;
-    return within_deviation(price,reference) && within_cap(price,quantity,contract,safety::parent_cap,total);
+    return quantity>0 && contract>0 && within_deviation(price,reference) &&
+           notional_within_cap(price,quantity,contract,safety::parent_cap,total);
 }
 const char* limit_error(const Order& o,const Rules& r,Fixed reference) noexcept {
     if (!within_deviation(o.price,reference)) return "price deviation exceeds 3%";
     U total;
     const auto cap = r.max_notional ? std::min(demo_cap, r.max_notional) : demo_cap;
-    if (!within_cap(o.price,o.size,r.contract,cap,total)) return "above demo notional cap";
+    if (o.size<=0 || r.contract<=0 || cap<=0 || !notional_within_cap(o.price,o.size,r.contract,cap,total))
+        return "above demo notional cap";
     if (!(total >= U(r.min_notional)*unit*unit)) return "below minimum notional";
     return nullptr;
 }

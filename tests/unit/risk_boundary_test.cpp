@@ -76,6 +76,25 @@ static void limits(const Market& spot,const Market& swap) {
     CHECK(risk::limit_error(o,r,o.price));
     CHECK(!risk::parent_within_limits(o.price,o.size,r.contract,o.price));
     CHECK(!risk::parent_within_limits(INT64_MAX,INT64_MAX,INT64_MAX,INT64_MAX));
+    for (Fixed invalid : {Fixed{0}, Fixed{-1}, Fixed{INT64_MIN}}) {
+        CHECK(!risk::parent_within_limits(invalid,unit,unit,unit));
+        CHECK(!risk::parent_within_limits(unit,invalid,unit,unit));
+        CHECK(!risk::parent_within_limits(unit,unit,invalid,unit));
+        CHECK(!risk::parent_within_limits(unit,unit,unit,invalid));
+        Order child{strategy::placeholder,Side::buy,unit,unit};
+        CHECK(risk::limit_error(child,r,invalid));
+        auto rules=r;
+        rules.contract=invalid;
+        CHECK(risk::limit_error(child,rules,unit));
+        child.size=invalid;
+        CHECK(risk::limit_error(child,r,unit));
+        child.size=unit;
+        child.price=invalid;
+        CHECK(risk::limit_error(child,r,unit));
+    }
+    auto negative_cap=r;
+    negative_cap.max_notional=-1;
+    CHECK(risk::limit_error({strategy::placeholder,Side::buy,unit,unit},negative_cap,unit));
 
     // The ask values the buy. Count only unfilled same-side quantity,
     // including orders with unknown status.

@@ -1,6 +1,6 @@
 # Dualtrade v0.2 开发计划和验收记录
 
-基线为 `41d9eff`，开发分支为 `refactor/v02-modular-core`。目标是让已有的行情、交易和策略组件能独立测试、替换适配器，保持现有 CLI、订单安全边界、单写者模型和稳定态零分配。这里只做多市场内核重构，A 股行情、离线模拟、券商 SDK、实盘下单、多账户和全市场扩容留待后续版本。
+**状态为已完成。** 基线为 `41d9eff`，开发分支为 `refactor/v02-modular-core`，最终代码为 `44067a3`。目标是让已有的行情、交易和策略组件能独立测试、替换适配器，保持现有 CLI、订单安全边界、单写者模型和稳定态零分配。本期只做多市场内核重构，A 股行情、A 股离线模拟、券商 SDK、实盘下单、多账户和全市场扩容均不在范围内。
 
 ## 依赖图
 
@@ -47,6 +47,68 @@ flowchart TD
 | 节点 | 状态 | 证据 |
 |---|---|---|
 | A | 已完成 | 2026-12-27，原版 Release 在干净副本通过 72/72 项 CTest。初次 tick 策略路径五轮 P50 / P99 为 290 / 300 ns，分配 0 |
-| B | 已定 | 按上述文件边界并行，主控统一集成 |
-| M、R、O、W | 已集成 | 新增 market、risk、order、runtime 四种边界测试，与原有回归、引擎、控制、tick 共 36/36 通过 |
-| I、T、D、P、Z | 进行中 | 整理目录与构建，随后从空目录重新验证 |
+| B | 已完成 | `d7d3b17` 固定 DAG、文件归属、基线和验收口径 |
+| M、R、O、W | 已完成 | `1c18956` 新增 market、risk、order、runtime 四种边界测试，与原有回归、引擎、控制、tick 共 36/36 通过 |
+| I | 已完成 | `5e30a40` 分离入口、模块、协议、基准和测试。`9f77647` 拆出基础类型、订单构造与准入接口，18 个公共头分别通过独立编译检查 |
+| D | 已完成 | [目录导航](../README.md#目录)、[架构](ARCHITECTURE.md)、[策略](STRATEGY.md)、[测试设计](TESTING.md) 已同步。`47e7987` 增加跨版本性能对照和运行器并发测试 |
+| T | 已完成 | Release 77/77，ASan/UBSan 77/77，备用 DOM 解码 3/3，TSan 并发目标 17/17 |
+| P | 已完成 | `44067a3` 将有符号输入校验放到金额运算前，补充母单和子单的边界值测试。五轮跨版本对照通过 |
+| Z | 已完成 | 下表记录了逐轮延迟、跨版本回放、构建隔离和复核命令。结果保存在本地分支 |
+
+## 2026-12-27 验收记录
+
+环境为 Linux x86-64、AMD EPYC 9R14、4 个逻辑 CPU、GCC 13.3.0、CMake 3.28.3、Ninja。构建和测试在临时目录进行，仅使用固定样本及本机回环。
+
+| 项目 | 结果与覆盖范围 |
+|---|---|
+| Release | `41d9eff` 通过 72/72，候选版通过 77/77。对比 CTest 名称清单，原有项无删除或重命名 |
+| 既有录制 | 在临时副本中用基线 `tests/record_test.cpp` 生成合成录制，在截断测试前保留副本。两个版本分别执行 `dualtrade replay-strategy <文件> --strategy imbalance`，输出逐字节相同，104 个事件、100 条意图、0 项不匹配，哈希 `3351006446026216079`。仅证明该样本在相同平台可复用，不承诺跨 ABI 兼容 |
+| 备用解码 | 另建 `DUALTRADE_DOM_ONLY=ON` 的 Release 版本，`market_boundary_offline`、`decoder_offline`、`depth_model_offline` 通过 |
+| 本机回环 | `loopback_graph` 核对正式与压测编译隔离，`loopback_guards` 核对正式程序的参数与联网保护。另行编译运行可选 `ws_initiation`，220 字节负载在事件循环启动前收到，完成回调未内联执行 |
+| ASan/UBSan | Debug 构建，打开泄漏检测和未定义行为即停，77/77 通过 |
+| TSan | `scripts/check_tsan.py` 的 17 个目标通过，包括跨市场分片。未报告数据竞争。末轮按脚本重试了 23 次地址映射冲突和 1 次分配器初始化冲突。GCC 对 Asio 的 `atomic_thread_fence` 检测能力有限，并对测试分配计数器的自定义 new/delete 发出配对警告。不能据此排除所有竞态 |
+
+### 离线行情到决策延迟
+
+固定 CPU 3，两版用 `-O3 -DNDEBUG` 构建。每轮先运行基线，再运行候选版，均使用 `tick_bench --strategy`。每次预热 1,024 帧，再测 100,000 帧 BTC-USDT。表中均为 ns，每列单独取中位数。
+
+| 轮次 | 基线 P50 | 候选 P50 | 基线 P99 | 候选 P99 | 基线 P99.9 | 候选 P99.9 |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 290 | 290 | 300 | 300 | 410 | 410 |
+| 2 | 290 | 290 | 300 | 300 | 450 | 410 |
+| 3 | 290 | 290 | 300 | 300 | 400 | 400 |
+| 4 | 290 | 300 | 300 | 310 | 400 | 420 |
+| 5 | 290 | 290 | 300 | 300 | 390 | 400 |
+| 中位数 | 290 | 290 | 300 | 300 | 400 | 410 |
+
+- P50、P99 中位数均与基线相同。P99.9 中位数增加 10 ns，两组区间重叠。跨版本共 10 次运行的订单哈希都为 `17792538138668988131`，测量线程在采样段内的堆分配都为 0。
+- 中间版本 `47e7987` 的 P50、P99 为 300、310 ns。对照后保留母单和子单分别检查正数的写法，金额乘法仍检测溢出。另一次仅改变客户端 ID 校验宽度的试验出现 320 ns 的 P99，超过基线 5%，未采用。
+- 同版本另跑原脚本。直接构造样例订单的 P50、P99 分别为 370、370 ns，策略路径为 290、300 ns。该对照不能用于计算重构前后差异。
+- 上述 t0→t2 覆盖固定帧解码、策略决策及本地检查，不含网络接收、下单、交易所响应，也不能外推到其他市场或更大的品种池。
+
+## 如何复核
+
+从仓库根目录运行。旧版和候选版应使用不同的构建目录，避免混用头文件和静态库。下面只在临时目录导出旧版，不会切换分支。运行性能测试时需允许绑定 CPU 3。
+
+```bash
+work=$(mktemp -d)
+mkdir -p "$work/before"
+git archive 41d9eff | tar -x -C "$work/before"
+cmake -S "$work/before" -B "$work/old" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build "$work/old" --parallel 3
+ctest --test-dir "$work/old" --output-on-failure -j2
+cmake -S . -B "$work/new" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build "$work/new" --parallel 3
+ctest --test-dir "$work/new" --output-on-failure -j2
+python3 -B scripts/strategy_offline.py --baseline-build "$work/old" --build "$work/new"
+python3 -B scripts/strategy_offline.py --build "$work/new"
+```
+
+内存与并发检测的基础命令见[离线并发与内存检查](PERFORMANCE.md#离线并发与内存检查)。本轮 ASan/UBSan 额外指定 `-DCMAKE_CXX_FLAGS_DEBUG=-g1`，TSan 额外指定 `-DCMAKE_CXX_FLAGS_RELWITHDEBINFO='-O1 -g1 -DNDEBUG'`。TSan 结果仅覆盖上述脚本的 17 个目标。
+
+## 迁移注意事项
+
+- 旧版 CLI 和枚举值保留。交易所注册结构有变化，外部 C++ 适配器需要全量重新编译。策略从 [注册表](../src/strategy/strategy_registry.hpp) 加入，具体实现不再由策略引擎隐式引入。
+- `run_workers` 支持不同来源的品种在本地分片。网络版 `run` 和 `multi` 仍限注册的 OKX 会话。单进程单写者、最多 32 个品种、公开行情禁止下单、未知委托禁止自动重发等限制保留。
+- 订单簿校验消息内外的品种信息。订单回报校验成交量和身份冲突，无效回报不能推进本地状态。此类输入会被拒绝。
+- 构建过程中曾遇到公共头暴露 `risk` 命名空间与旧测试同名、网关缺少执行策略声明，以及拆分定点数实现期间旧回环构建缺少对象文件。已收窄准入头依赖、恢复兼容入口并统一回环源码清单，另建构建目录验证。依赖检查兼容 Python 3.8。

@@ -1,6 +1,6 @@
 # 测试设计
 
-CTest 共 72 项，Release、ASan/UBSan、TSan 三种构建都跑。全部离线，不需要密钥。除了编译工具链，还要用到 `python3`、`openssl` 命令行和 `strace`；`strace` 用来在沙箱里拦截网络。
+CTest 共 77 项，全部离线，无需密钥。除了编译工具链，还要用到 `python3`、`openssl` 命令行和 `strace`。后者用来在沙箱里拦截网络。不同构建的实测范围见[验收记录](PLAN_DAG.md)。
 
 这份文档说明测试**怎么设计**：每类测试要证明什么、用什么做对照、怎样保证测试本身不会"假通过"。各项性能数字见[性能说明](PERFORMANCE.md)。
 
@@ -34,6 +34,18 @@ CTest 共 72 项，Release、ASan/UBSan、TSan 三种构建都跑。全部离线
 | 本机压测 | 压测工具本身正确，并且和正式程序隔离 | 模拟交易所规则、双路冒烟、限流、统计、构建图、正式程序拒绝压测参数 | `loopback_*` |
 | 基准兼作测试 | 基准输出正确，计时分段齐全 | 检查样本数、意图数、簿状态和零分配 | `tick_offline`、`strategy_tick`、`burst_offline`、`captured_*_offline` |
 
+### 模块边界
+
+四个行为测试和一个依赖测试与原有 72 项一起运行。可用 `ctest --test-dir build -R 'boundary_offline|module_boundaries' --output-on-failure` 单独检查。
+
+| 测试 | 要拦住的错误 |
+|---|---|
+| [market_boundary_offline](../tests/unit/market_boundary_test.cpp) | 盘口接收跨来源、错序或无效更新，失败后污染后续状态 |
+| [order_boundary_offline](../tests/unit/order_boundary_test.cpp) | 重复回报产生重复事件，无效回报推进时钟，终态回退 |
+| [risk_boundary_offline](../tests/unit/risk_boundary_test.cpp) | 按交易所名称猜测规则，混淆持仓成本与敞口基线 |
+| [runtime_boundary_offline](../tests/integration/runtime_boundary_test.cpp) | 只读注册取得私有权限，品种重复分配，不兼容的会话部分启动 |
+| [module_boundaries](../tests/integration/layers.py) | 通过间接包含引入具体交易所、网络或示例策略，订单簿依赖订单管理 |
+
 ## 几处关键设计
 
 ### 差分与参照实现
@@ -49,7 +61,7 @@ CTest 共 72 项，Release、ASan/UBSan、TSan 三种构建都跑。全部离线
 一个从来不会失败的测试，什么也证明不了。所以：
 - **分配计数器带正向对照。** `allocations_offline` 先跑一遍不预留容量的版本，计数器必须数到分配，然后再断言预留版本为零；`ws_allocations_offline` 先 `new` 一次，确认计数为 1。
 - **回归用例先红后绿。** 审查发现的问题，多数先写成测试，确认在修复前失败，再修代码。少数是对照用例，修复前后都应通过。
-- **变异检查。** 例如自成交测试：在临时副本里删掉 `src/matching.cpp` 中的 `self ||`，测试必须以失败退出；原代码则必须通过。
+- **变异检查。** 例如自成交测试：在临时副本里删掉 `src/simulation/matching.cpp` 中的 `self ||`，测试必须以失败退出；原代码则必须通过。
 - **测试不能被环境"帮忙"。** `cli_guards` 的夹具程序 `cli_guard` 编译时打开 `DT_GUARD_FIXTURES`，读环境变量的函数永远返回空，参数从标准输入读入。这样测的是参数检查本身，而不是测试机上恰好没有凭据。
 
 ### 沙箱里的安全测试
@@ -81,7 +93,7 @@ CTest 共 72 项，Release、ASan/UBSan、TSan 三种构建都跑。全部离线
 ### Sanitizer
 
 - **ASan/UBSan：** Debug 构建跑全部 CTest，打开泄漏检测，UBSan 出错即停。
-- **TSan：** RelWithDebInfo 构建。[`scripts/check_tsan.py`](../scripts/check_tsan.py) 在 gdb 下运行 16 个并发相关的目标，回放、命令行和压测测试在 CTest 中也走 TSan。
+- **TSan** 用 RelWithDebInfo 构建。[`scripts/check_tsan.py`](../scripts/check_tsan.py) 在 gdb 下运行 17 个目标，包含跨市场线程分片测试。回放、命令行和压测另有 CTest 用例。
   - 这台机器上 TSan 偶尔在启动阶段因地址映射冲突失败，所以脚本只对两种已诊断的启动故障重试：报出映射冲突，或者在 TSan 初始化阶段段错误（gdb 回溯同时含 `internal_mmap`、`InitializeAllocator`、`_dl_init`）。
   - 输出里出现任何 `WARNING: ThreadSanitizer`，或者出现任何其他失败，都直接判失败。
 - TSan 通过只说明测到的交错里没有竞争，所以设计上尽量减少共享：单写者、SPSC 队列、辅助线程只拿快照。
@@ -93,7 +105,7 @@ CTest 共 72 项，Release、ASan/UBSan、TSan 三种构建都跑。全部离线
   - 深度路径哈希两侧前五档；
   - 特征路径哈希买卖两侧的特征值。
 
-  手动门槛脚本 [`scripts/strategy_offline.py`](../scripts/strategy_offline.py) 交替运行五轮，要求哈希一致、零分配，新版本 P50 和 P99 的中位数不超过旧版本的 105%。
+  [`scripts/strategy_offline.py`](../scripts/strategy_offline.py) 固定在 CPU 3 上交替运行五轮，要求哈希一致、零分配。t0→t2 的 P50、P99 各取五轮中位数，候选值均不得超过对照值的 105%。默认比较同一程序的 `sample_order` 和策略路径。加 `--baseline-build` 后只比较两个不同构建的 `tick_bench --strategy`，用于代码变更前后对照。两个构建须使用同一编译器和 Release 选项。
 - **同一个二进制交替运行。** [`scripts/strategy_live.sh`](../scripts/strategy_live.sh) 在每个 600 s 窗口之前重新校验二进制的 SHA-256，三种配置轮流运行三轮，避免把不同时段的行情差异当成优化效果。
 - **判读规则：** 两组各轮的取值范围不重叠，才写"改善"或"变差"；端点相接也算无显著差异。
 - **测量纪律：**
@@ -123,7 +135,7 @@ CTest 共 72 项，Release、ASan/UBSan、TSan 三种构建都跑。全部离线
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 3
-ctest --test-dir build --output-on-failure            # 72 项，需要 strace
+ctest --test-dir build --output-on-failure            # 77 项，需要 strace
 ctest --test-dir build -R '^regression_'              # 只跑回归场景
 ctest --test-dir build -R '^loopback_'                # 只跑本机压测相关
 ```

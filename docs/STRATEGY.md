@@ -4,7 +4,7 @@
 
 ## 注册一个策略
 
-在 `strategies/` 放头文件，包含 `dualtrade/strategy.hpp`，然后在 [注册表](../src/dispatch_strategy.hpp) 加入类型。下面的策略只在没有活动子单时，尝试在买一价挂最小数量。最小名义金额、步长、总额等仍由引擎检查。
+在 `strategies/` 放头文件，包含 `dualtrade/strategy.hpp`，然后在 [注册表](../src/strategy/strategy_registry.hpp) 加入类型。下面的策略只在没有活动子单时，尝试在买一价挂最小数量。最小名义金额、步长、总额等仍由引擎检查。
 
 ```cpp
 namespace dt::strategy {

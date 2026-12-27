@@ -154,7 +154,7 @@ OKX 还支持项目根目录下的 `.env.okx-demo`。它必须是当前用户所
 
 ## 测试
 
-CTest 共 72 项，Release、ASan/UBSan、TSan 三种构建全部通过。全部离线运行，不需要密钥。每类测试证明什么、用什么做对照，见[测试设计](docs/TESTING.md)。
+CTest 共 77 项，包含原有 72 项、4 项模块行为测试和 1 项依赖检查。全部离线运行，无需密钥。测试方法见[测试设计](docs/TESTING.md)，本次构建和性能对照见[开发计划与验收记录](docs/PLAN_DAG.md)。
 
 - **快路径都有慢参照。**
   - 解析器对照 Boost.JSON，覆盖 832 条实盘帧和 24 万个变异；
@@ -253,10 +253,23 @@ OKX 模拟盘，BTC，单路行情，使用 Boost.JSON 解析的版本。每个�
 
 ## 目录
 
+按修改目标定位文件。模块职责和依赖方向见[架构说明](docs/ARCHITECTURE.md)。
+
 ```text
-include/dualtrade/   公共接口：市场注册表、订单与 OMS、订单簿、网关、风控与运行器、计时、SPSC 队列
-src/                 交易所适配、顺序扫描解析、OKX 连接组、双路合并、影子模式、本地撮合
-tests/               离线测试与基准；tests/data 是实盘采样的差分测试和回放数据
+apps/                dualtrade 和 replay 可执行程序入口
+include/dualtrade/   公共接口及兼容入口，按 core、market、trading、risk、runtime 等分层
+src/core/            定点数、十进制转换与时钟
+src/market/          市场、订单簿与行情合并
+src/adapters/        OKX、Binance 协议、会话及分发
+src/trading/         订单管理、持仓、网关、订单构造与母单算法
+src/risk/            市场规则、额度与风控
+src/strategy/        策略注册、调度与执行引擎
+src/simulation/      影子端口、纸面端口与本地撮合
+src/runtime/         运行模式、线程分片与控制
+src/infra/           网络、存储与指标
+cmake/               模块清单与链接关系
+tests/               unit、integration、regression、fixtures 与 data 样本
+benchmarks/          延迟、吞吐、冷启动和队列基准
 scripts/             实盘测量与汇总、解析对照、冷路径、模拟盘复现、TSan 和模拟账户入口
 strategies/          策略示例 sample、twap_once、imbalance
 stress/              公开帧采集、回环 TLS 模拟交易所、独立压测客户端与汇总工具

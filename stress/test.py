@@ -69,7 +69,7 @@ def rate(folder, build, tsan):
 
 
 def graph(build):
-    modules={"trading", "dt_market", "dt_oms", "dt_risk", "dt_strategy", "dt_simulation",
+    modules={"trading", "dt_core", "dt_market", "dt_oms", "dt_risk", "dt_strategy", "dt_simulation",
              "dt_runtime", "dt_adapter_binance", "dt_adapter_okx"}
     regular=modules|{"network", "dualtrade", "mock_exchange", "capture_public"}
     isolated={"loopback", "dualtrade_stress"}

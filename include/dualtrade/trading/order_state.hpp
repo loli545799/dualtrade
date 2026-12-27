@@ -1,11 +1,11 @@
 #pragma once
-#include <dualtrade/market.hpp>
+#include <dualtrade/core/types.hpp>
+#include <optional>
 #include <algorithm>
 #include <boost/static_string.hpp>
 #include <stdexcept>
 
 namespace dt {
-enum class Side { buy, sell };
 enum class Block { none,recovering,risk,stale,stopping,invalid,capacity,unknown };
 constexpr bool temporary(Block b) noexcept {
     return b==Block::risk || b==Block::stale || b==Block::recovering;
@@ -53,7 +53,6 @@ struct Order {
     Order(std::string_view key,Side direction=Side::buy,Fixed px=0,Fixed qty=0,bool reduce=false)
         :id(key),side(direction),price(px),size(qty),reduce_only(reduce) {}
 };
-const char* order_error(const Market&,const Order&,const Rules&,const Quote&,Clock::time_point) noexcept;
 struct Report {
     State state{State::unknown};
     Fixed filled{};

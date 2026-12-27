@@ -18,8 +18,9 @@ function(dt_module target)
   set(DT_OFFLINE_SOURCES ${DT_OFFLINE_SOURCES} ${ARGN} PARENT_SCOPE)
 endfunction()
 
+dt_module(dt_core src/core/amount.cpp)
 dt_module(dt_market src/market/depth.cpp)
-dt_module(dt_oms src/trading/manager.cpp src/trading/position.cpp src/trading/gateway.cpp)
+dt_module(dt_oms src/trading/manager.cpp src/trading/position.cpp src/trading/order_factory.cpp)
 dt_module(dt_risk src/risk/risk.cpp src/risk/lane_risk.cpp)
 dt_module(dt_strategy src/trading/algo/parent.cpp src/infra/storage/record.cpp)
 dt_module(dt_simulation src/simulation/matching.cpp)
@@ -30,7 +31,7 @@ dt_module(dt_adapter_okx
   src/adapters/okx/okx_recovery.cpp src/adapters/okx/ws_orders.cpp)
 
 # Registry and protocol dispatch join the offline modules at this boundary.
-set(dispatch_sources src/market/market.cpp src/adapters/orders.cpp src/adapters/wire.cpp)
+set(dispatch_sources src/market/market.cpp src/trading/gateway.cpp src/adapters/orders.cpp src/adapters/wire.cpp)
 target_sources(trading PRIVATE ${dispatch_sources})
 target_include_directories(trading PRIVATE src)
 list(APPEND DT_OFFLINE_SOURCES ${dispatch_sources})

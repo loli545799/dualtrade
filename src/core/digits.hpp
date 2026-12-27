@@ -1,5 +1,5 @@
 #pragma once
-#include "dualtrade/market.hpp"
+#include <dualtrade/core/types.hpp>
 #include <charconv>
 #include <stdexcept>
 

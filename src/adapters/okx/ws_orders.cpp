@@ -1,6 +1,6 @@
 #include "dualtrade/ws_orders.hpp"
 #include "dualtrade/builtin.hpp"
-#include "adapters/digits.hpp"
+#include "core/digits.hpp"
 #include "okx_json.hpp"
 #include "adapters/wire.hpp"
 #include <algorithm>

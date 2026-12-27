@@ -1,12 +1,9 @@
 #pragma once
 
-#include <chrono>
+#include "core/types.hpp"
 #include <array>
-#include <cstdint>
 #include <optional>
 #include <span>
-#include <string>
-#include <string_view>
 
 namespace dt {
 // Venue values identify the existing CLI registrations and on-disk recordings.
@@ -87,15 +84,7 @@ public:
     std::string quote_path() const;
 };
 
-using Fixed = std::int64_t;
-constexpr Fixed unit = 100'000'000;
-enum class AmountError { none, invalid, overflow };
-AmountError parse_amount(std::string_view,Fixed&) noexcept;
 enum class WireStatus { ok, control, malformed, gap };
-Fixed decimal(std::string_view text);
-std::string format(Fixed value);
-using Clock = std::chrono::steady_clock;
-std::int64_t now_ms();
 
 struct Quote {
     Fixed bid{}, ask{}, bid_size{}, ask_size{};

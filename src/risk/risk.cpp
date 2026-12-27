@@ -1,29 +1,6 @@
-#include "dualtrade/orders.hpp"
 #include <dualtrade/risk/checks.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
-#include <openssl/rand.h>
-#include <algorithm>
 
 namespace dt {
-using Wide = boost::multiprecision::int256_t;
-
-static void check(bool valid, const char* reason) {
-    if (!valid) throw std::invalid_argument(reason);
-}
-
-ClientId make_client_id() {
-    unsigned char bytes[12];
-    if (RAND_bytes(bytes, sizeof bytes) != 1) throw std::runtime_error("order ID generation failed");
-    constexpr char hex[] = "0123456789abcdef";
-    ClientId id = "dt";
-    id.reserve(26);
-    for (auto b : bytes) {
-        id += hex[b >> 4];
-        id += hex[b & 15];
-    }
-    return id;
-}
-
 bool valid_id(std::string_view id) noexcept {
     if (id.size() != 26 || !id.starts_with("dt")) return false;
     // A fixed-size reduction lets the compiler vectorize the hex check.
@@ -34,7 +11,7 @@ bool valid_id(std::string_view id) noexcept {
 }
 
 void check_id(std::string_view id) {
-    check(valid_id(id), "invalid dualtrade client ID");
+    if (!valid_id(id)) throw std::invalid_argument("invalid dualtrade client ID");
 }
 
 namespace risk {
@@ -100,30 +77,5 @@ void check_order(const Market& m, const Order& o, const Rules& r, const Quote& q
 
 void check_paper_ioc(const Market& m, const Order& o, const Rules& r, const Quote& q) {
     if (auto error=validate(m,o,r,q,false,Clock::now())) throw std::invalid_argument(error);
-}
-
-Order sample_order(const Market& m, const Rules& r, const Quote& q, ClientId id) {
-    check(r.tick > 0 && r.step > 0 && r.contract > 0 && q.bid > 0, "invalid instrument");
-    const auto px = Fixed(Wide(q.bid) * 99 / 100 / r.tick * r.tick);
-    check(px > 0, "sample price too low");
-    const auto per_lot = Wide(px) * r.step * r.contract;
-    const auto target = Wide(std::max(r.min_notional, 5 * unit)) * unit * unit;
-    const auto lots = std::max((target + per_lot - 1) / per_lot,
-                               (Wide(r.min_qty) + r.step - 1) / r.step);
-    check(lots * r.step <= r.max_qty, "sample size too large");
-    Order o{std::move(id), Side::buy, px, Fixed(lots * r.step)};
-    check_order(m, o, r, q);
-    return o;
-}
-
-Report paper_match(const Order& o, Report previous, const Quote& q) {
-    if (terminal(previous.state)) return previous;
-    check(previous.filled >= 0 && previous.filled < o.size, "invalid paper order");
-    const bool buy = o.side == Side::buy;
-    if (buy ? q.ask > o.price : q.bid < o.price) return previous;
-    auto available = buy ? q.ask_size : q.bid_size;
-    check(available > 0, "empty liquidity");
-    auto filled = previous.filled + std::min(available, o.size - previous.filled);
-    return {filled == o.size ? State::filled : State::partial, filled};
 }
 } // namespace dt

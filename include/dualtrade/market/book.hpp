@@ -1,5 +1,6 @@
 #pragma once
-#include <dualtrade/trading/order_state.hpp>
+#include <dualtrade/market.hpp>
+#include <stdexcept>
 #include <vector>
 
 namespace dt {

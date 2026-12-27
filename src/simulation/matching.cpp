@@ -284,4 +284,15 @@ Report MatchingEngine::cancel(std::string_view id) {
     orders_.apply(entry.order, {State::canceled, entry.report.filled});
     return entry.report;
 }
+
+Report paper_match(const Order& o, Report previous, const Quote& q) {
+    if (terminal(previous.state)) return previous;
+    ensure(previous.filled >= 0 && previous.filled < o.size, "invalid paper order");
+    const bool buy = o.side == Side::buy;
+    if (buy ? q.ask > o.price : q.bid < o.price) return previous;
+    auto available = buy ? q.ask_size : q.bid_size;
+    ensure(available > 0, "empty liquidity");
+    auto filled = previous.filled + std::min(available, o.size - previous.filled);
+    return {filled == o.size ? State::filled : State::partial, filled};
+}
 } // namespace dt

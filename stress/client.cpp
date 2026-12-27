@@ -1,4 +1,6 @@
 #include "strategy.hpp"
+#include "strategy_registry.hpp"
+#include "shadow_port.hpp"
 #include "strategy_market.hpp"
 #include "strategy_private.hpp"
 #include <dualtrade/execution.hpp>

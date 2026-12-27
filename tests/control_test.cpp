@@ -1,4 +1,5 @@
 #include "control.hpp"
+#include "strategy_registry.hpp"
 #include "strategy_engine.hpp"
 #include "strategy_run.hpp"
 #include <fstream>

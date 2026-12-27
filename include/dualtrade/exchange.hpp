@@ -58,31 +58,39 @@ struct ExchangeOps {
     Rules (*rules)(const Market&, std::string_view);
     Quote (*quote)(const Market&, std::string_view);
     std::optional<Quote> (*frame)(const Market&, std::string_view);
-    Request (*sign)(const Market&, const Keys&, Action, const Order&, std::int64_t);
-    Report (*report)(const Market&, Action, const Order&, const Reply&);
-    void (*account)(const Market&, Action, const Reply&);
-    AccountSnapshot (*snapshot)(const Market&, const Reply&, const Reply*);
+    Request (*sign)(const Market&, const Keys&, Action, const Order&, std::int64_t){};
+    Report (*report)(const Market&, Action, const Order&, const Reply&){};
+    void (*account)(const Market&, Action, const Reply&){};
+    AccountSnapshot (*snapshot)(const Market&, const Reply&, const Reply*){};
     void (*pending)(const Market&, OrderManager&, const Reply&, const OnOrder&){};
 };
 
-template<ExchangeAdapter A>
+template<MarketDataAdapter A>
 inline constexpr ExchangeOps exchange_ops=[] {
-    ExchangeOps ops{A::traits, A::symbol, A::path, A::time, A::rules, A::quote, decode_frame<A>,
-                    A::sign, A::report, A::account, A::snapshot};
-    if constexpr (requires { &A::pending; }) ops.pending=A::pending;
+    ExchangeOps ops{A::traits, A::symbol, A::path, A::time, A::rules, A::quote, decode_frame<A>};
+    // Read-only registrations have no private callbacks or credentials.
+    if constexpr (ExchangeAdapter<A>) {
+        ops.sign=A::sign;
+        ops.report=A::report;
+        ops.account=A::account;
+        ops.snapshot=A::snapshot;
+        if constexpr (requires { &A::pending; }) ops.pending=A::pending;
+    }
     return ops;
 }();
 
 template<class... Adapters>
 struct ExchangeRegistry {
-    static_assert(sizeof...(Adapters)>0 && (ExchangeAdapter<Adapters> && ...));
+    static_assert(sizeof...(Adapters)>0 && (MarketDataAdapter<Adapters> && ...));
+    static_assert(((TradingAdapter<Adapters> == AccountAdapter<Adapters>) && ...),
+                  "private registrations require both trading and account operations");
     static constexpr std::array ids{Adapters::traits.id...};
     static constexpr std::array entries{&exchange_ops<Adapters>...};
     static_assert([] {
         for (std::size_t i=0; i<entries.size(); ++i) {
             const auto& t=entries[i]->traits;
             if (t.name.empty() || t.name=="all" || t.rest_host.empty() || t.ws_host.empty() ||
-                t.key_prefix.empty() || t.content_type.empty() ||
+                (entries[i]->sign && t.key_prefix.empty()) || t.content_type.empty() || t.quote_currency.empty() ||
                 t.demo_header.empty()!=t.demo_value.empty() ||
                 (t.separate_positions && !t.perpetual)) return false;
             for (std::size_t j=0; j<i; ++j)

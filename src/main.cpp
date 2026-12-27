@@ -171,6 +171,7 @@ std::string env(const std::string& key) {
 
 Keys credentials(const Market& market) {
     if (market.live_data()) throw std::invalid_argument("live data cannot use credentials");
+    if (!market.supports_trading()) throw std::invalid_argument("trading unsupported");
     const auto& traits=market.traits();
     const std::string prefix(traits.key_prefix);
     return {env(prefix+"KEY"), env(prefix+"SECRET"), traits.passphrase ? env(prefix+"PASSPHRASE") : ""};
@@ -180,8 +181,8 @@ void list_markets() {
     for (auto v:venues) {
         Market m(v);
         const auto handlers=sessions(m);
-        std::cout << m.traits().name << " product=" << (m.traits().perpetual ? "perpetual" : "spot")
-                  << " bbo=1 rest=1 pending=" << bool(m.adapter().pending)
+        std::cout << m.traits().name << " product=" << (m.perpetual() ? "perpetual" : "spot")
+                  << " bbo=1 rest=" << m.supports_trading() << " pending=" << bool(m.adapter().pending)
                   << " depth=" << bool(handlers.feed) << " watch=" << bool(handlers.watch)
                   << " ws_cycle=" << bool(handlers.cycle) << " prefix=" << m.traits().key_prefix
                   << " passphrase=" << m.traits().passphrase << '\n';

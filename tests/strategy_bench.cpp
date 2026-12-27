@@ -1,4 +1,6 @@
 #include "strategy_engine.hpp"
+#include "strategy_registry.hpp"
+#include "shadow_port.hpp"
 #include "fixtures.hpp"
 #include "books5.hpp"
 #include "signal_warmup.hpp"

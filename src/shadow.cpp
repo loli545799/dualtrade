@@ -1,4 +1,5 @@
 #include "shadow.hpp"
+#include "dualtrade/builtin.hpp"
 #include "okx_group.hpp"
 #include <fstream>
 #include <iostream>
@@ -191,6 +192,7 @@ void observe(unsigned lane,std::span<const unsigned> ids,Session& session,
 
 void run_shadow(std::span<const Symbol> symbols,const MultiOptions& opts) {
     if (symbols.size()>max_symbols || !opts.shadow) throw std::invalid_argument("invalid shadow options");
+    for (const auto& s:symbols) require_okx_session(s.market);
     if (opts.sample_frames) for (auto& s:symbols)
         if (!s.market.live_data()) throw std::invalid_argument("samples require live data");
     Session session(symbols.size()*opts.sources*2);

@@ -1,4 +1,5 @@
 #include "strategy_engine.hpp"
+#include "strategy_registry.hpp"
 #include "paper_port.hpp"
 #include "signal_warmup.hpp"
 #include "fixtures.hpp"

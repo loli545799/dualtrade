@@ -1,5 +1,6 @@
 #pragma once
 #include "dispatch_strategy.hpp"
+#include "dualtrade/ws_orders.hpp"
 namespace dt::strategy {
 // Only a const signal generator is reachable from the warmer. Its local
 // intent buffer, parser input, encoder and wire storage never reach a port.

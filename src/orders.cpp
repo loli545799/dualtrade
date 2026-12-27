@@ -38,6 +38,7 @@ bool valid_header(const std::string& s) {
 
 Request sign(const Market& market, const Keys& keys, Action a, const Order& order, std::int64_t ms) {
     require(!market.live_data(), "live data cannot sign requests");
+    require(market.adapter().sign, "trading unsupported");
     require(protocol::valid_header(keys.key) && !keys.secret.empty(), "missing or invalid demo API key/secret");
     if (market.traits().passphrase)
         require(protocol::valid_header(keys.passphrase), "missing or invalid demo passphrase");
@@ -48,7 +49,7 @@ Request sign(const Market& market, const Keys& keys, Action a, const Order& orde
         case Action::positions: require(market.traits().separate_positions, "positions request unsupported"); break;
         case Action::mode: require(market.traits().perpetual, "position mode requires perpetual"); break;
         case Action::place:
-            require(!name(order.type).empty() && (okx(market) || order.type==OrderType::post_only),
+            require(!name(order.type).empty() && (market.supports_limit_orders() || order.type==OrderType::post_only),
                     "unsupported order type");
             require((order.side == Side::buy || order.side == Side::sell) &&
                     order.price > 0 && order.size > 0 && (!order.reduce_only || market.traits().perpetual),
@@ -59,23 +60,6 @@ Request sign(const Market& market, const Keys& keys, Action a, const Order& orde
         default: throw std::invalid_argument("unsupported order operation");
     }
     return market.adapter().sign(market,keys,a,order,ms);
-}
-
-std::string_view name(State s) {
-    switch (s) {
-        case State::unknown: return "unknown";
-        case State::accepted: return "accepted";
-        case State::live: return "live";
-        case State::partial: return "partial";
-        case State::filled: return "filled";
-        case State::canceled: return "canceled";
-        case State::expired: return "expired";
-        case State::rejected: return "rejected";
-    }
-    throw std::invalid_argument("invalid order state");
-}
-bool terminal(State s) {
-    return s == State::filled || s == State::canceled || s == State::expired || s == State::rejected;
 }
 
 std::optional<State> try_state(std::string_view s) {
@@ -94,15 +78,22 @@ State parse_state(std::string_view s) {
 
 void check_account(const Market& m, Action a, const Reply& reply) {
     require(a==Action::account || (a==Action::mode && m.traits().perpetual), "invalid account operation");
+    require(m.adapter().account, "account unsupported");
     m.adapter().account(m,a,reply);
 }
 void check_account(Venue v, Action a, const Reply& reply) { check_account(Market(v),a,reply); }
 
 Report parse_report(const Market& m, Action action, const Order& o, const Reply& reply) {
     require(action==Action::place || action==Action::cancel || action==Action::query, "invalid report operation");
+    require(m.adapter().report, "trading unsupported");
     auto report=m.adapter().report(m,action,o,reply);
-    require(report.filled>=0 && (!o.size || (report.filled <= o.size &&
-            (report.state != State::filled || report.filled == o.size))), "inconsistent fill size");
+    require(valid_report(report,o.size), "inconsistent fill size");
     return report;
+}
+
+void apply_pending(const Market& m, OrderManager& orders, const Reply& reply, const OnOrder& callback) {
+    auto parse=m.adapter().pending;
+    require(parse, "pending orders unsupported");
+    parse(m,orders,reply,callback);
 }
 } // namespace dt

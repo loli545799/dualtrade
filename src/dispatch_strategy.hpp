@@ -1,12 +1,8 @@
 #pragma once
 #include "parent.hpp"
-#include "shadow_port.hpp"
 #include "contention.hpp"
-#include "../strategies/twap_once.hpp"
-#include "../strategies/imbalance.hpp"
 #include <variant>
 namespace dt::strategy {
-using Registry=StrategyRegistry<Sample,TwapOnce,Imbalance>;
 struct Timer {};
 using Input=std::variant<Quote,BookEvent,Trade,ExecEvent,ParentEvent,FeedStatus,TradingStatus,Timer,Command>;
 inline std::int64_t nanos(Clock::duration d) noexcept {

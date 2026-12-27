@@ -32,6 +32,7 @@ Quote PublicApi::quote() const {
 
 Gateway::Gateway(PublicApi api, Keys keys) : api_(std::move(api)), keys_(std::move(keys)) {
     if (api_.market.live_data()) throw std::invalid_argument("live data cannot create a trading gateway");
+    if (!api_.market.supports_trading()) throw std::invalid_argument("trading unsupported");
 }
 
 Reply Gateway::call(Action action, const Order& order) {

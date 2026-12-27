@@ -1,4 +1,5 @@
 #include "parent.hpp"
+#include "dualtrade/risk.hpp"
 #include <algorithm>
 
 namespace dt::strategy {
@@ -17,11 +18,7 @@ Parent* Parents::submit(const ParentRequest& r,const Quote& q,const Rules& rules
         (r.side!=Side::buy && r.side!=Side::sell) || rules.tick<=0 || rules.step<=0 ||
         r.quantity<=0 || r.quantity%rules.step || r.limit<=0 || r.limit%rules.tick ||
         rules.contract<=0 || q.bid<=0 || q.bid>=q.ask) return nullptr;
-    auto ref=best(r,q);
-    if (I(std::abs(r.limit-ref))*100>I(ref)*safety::deviation_pct) return nullptr;
-    I amount;
-    if (__builtin_mul_overflow(I(r.limit)*r.quantity,I(rules.contract),&amount) ||
-        amount>I(safety::parent_cap)*unit*unit) return nullptr;
+    if (!risk::parent_within_limits(r.limit,r.quantity,rules.contract,best(r,q))) return nullptr;
     if (r.algo==Algorithm::twap) {
         if (!r.slices || r.slices>safety::children || r.quantity/r.slices<rules.min_qty ||
             r.quantity/r.slices/rules.step*rules.step<rules.min_qty) return nullptr;

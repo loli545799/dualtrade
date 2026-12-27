@@ -1,4 +1,5 @@
 #include "record.hpp"
+#include "strategy_registry.hpp"
 #include <filesystem>
 #include <deque>
 #include <iostream>

@@ -1,4 +1,5 @@
 #include "strategy_private.hpp"
+#include "dualtrade/builtin.hpp"
 #include <filesystem>
 #include <iostream>
 #include <syncstream>
@@ -10,7 +11,7 @@ namespace asio=boost::asio;
 
 namespace {
 const Keys& checked(const Market& m,const PrivateSetup& setup) {
-    if (m.live_data() || !okx(m.venue) || !setup.keys || !setup.helper) throw ApiError("expected OKX demo");
+    if (!m.supports_trading() || !okx(m) || !setup.keys || !setup.helper) throw ApiError("expected OKX demo");
     return *setup.keys;
 }
 template<class F> auto offload(asio::thread_pool& pool,F fn) {

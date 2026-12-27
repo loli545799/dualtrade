@@ -1,6 +1,7 @@
 #pragma once
 #include "record.hpp"
 #include "minutes.hpp"
+#include "dualtrade/risk.hpp"
 #include <atomic>
 
 namespace dt::strategy {
@@ -10,7 +11,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
     Metrics& metrics;
     profile::Minutes* minutes{};
     RunStop& kill;
-    Fixed opening_base{};
+    risk::AccountExposure exposure;
     Parents parents;
     Capture tape;
     bool observing{},recovering{},stopping{},failed{};
@@ -41,7 +42,7 @@ template<Strategy S,ExecutionPort P> struct Engine {
     }
     void refresh(bool epoch=false) noexcept {
         if constexpr (requires {port.service();}) orders_health(!port.connected());
-        bool stale=!d.quote.bid || now<d.quote.received || now-d.quote.received>safety::stale;
+        bool stale=!d.quote.bid || !risk::fresh(d.quote,now);
         if (bbo_stale!=stale || (epoch && !stale)) {
             bbo_stale=stale;
             defer(FeedStatus{Channel::bbo,stale ? Health::stale : Health::live,now});
@@ -58,29 +59,19 @@ template<Strategy S,ExecutionPort P> struct Engine {
     }
     void initialize_position(const PositionBook& initial) noexcept {
         d.position=initial;
-        opening_base=d.market.traits().perpetual ? 0 : initial.net;
+        exposure={d.market,initial.net};
     }
     Block check(const Order& o) const noexcept {
         if (!d.status.ready()) return d.status.reason;
         if (kill.load(std::memory_order_relaxed) || failed) return Block::risk;
-        if (d.quote.received>now || d.quote.received<now-safety::stale) return Block::stale;
+        if (!risk::fresh(d.quote,now)) return Block::stale;
         if (order_error(d.market,o,d.rules,d.quote,now)) return Block::invalid;
         if constexpr (!P::shadow) {
             if (serial>=d.params.pool) return Block::capacity;
             if (d.active>=execution::active) return Block::risk;
             if (now<next) return Block::risk;
-            using I=__int128_t;
-            const I net=I(d.position.net)-opening_base;
-            I exposure=o.side==Side::buy ? net : -net;
-            exposure+=o.size;
-            for (unsigned i=0;i<d.active;++i) {
-                const auto& w=d.working[i];
-                if (w.order.side==o.side) exposure+=w.order.size-w.filled;
-            }
-            I value;
-            if (exposure>0 && (__builtin_mul_overflow(exposure,I(std::max(o.price,d.quote.ask)),&value) ||
-                __builtin_mul_overflow(value,I(d.rules.contract),&value) ||
-                value>I(execution::position_cap)*unit*unit)) return Block::risk;
+            if (!exposure.allows(o,d.rules,d.quote,d.position.net,
+                                 std::span<const WorkingOrder>{d.working.data(),d.active})) return Block::risk;
         }
         return Block::none;
     }
@@ -158,9 +149,8 @@ template<Strategy S,ExecutionPort P> struct Engine {
         if (s.report.filled>current.filled || (current.state==s.report.state && current.filled==s.report.filled)) return;
         auto delta=execution_delta(s.report,current);
         if (current.filled>s.report.filled) {
-            bool base=current.fee_ccy==std::string_view(d.market.base) && !d.market.traits().perpetual;
-            if (!delta || (delta->fee && !base && current.fee_ccy!="USDT") ||
-                !d.position.apply(w.order.side,*delta,d.rules.contract,base)) return fail();
+            if (!delta || !d.position.apply_fill(d.market,w.order.side,*delta,d.rules.contract,current.fee_ccy))
+                return fail();
         }
         std::int64_t code{};
         if constexpr (requires {port.error(s.order.id);}) code=port.error(s.order.id);

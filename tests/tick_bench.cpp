@@ -1,4 +1,6 @@
 #include "dualtrade/ws_orders.hpp"
+#include "strategy_registry.hpp"
+#include "shadow_port.hpp"
 #include "ws_fixture.hpp"
 #include "../src/strategy_engine.hpp"
 #include "count_allocations.hpp"

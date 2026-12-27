@@ -1,4 +1,5 @@
 #include "dualtrade/runner.hpp"
+#include "dualtrade/builtin.hpp"
 #include "dualtrade/journal.hpp"
 #include "close_session.hpp"
 #include "affinity.hpp"
@@ -180,6 +181,7 @@ void run_multi(std::span<const Symbol> symbols,const MultiOptions& opts,const Ke
         return profile::run_shadow(symbols,opts);
     }
     if (opts.seconds || opts.sample_frames) throw std::invalid_argument("expected shadow mode");
+    for (const auto& s:symbols) require_okx_session(s.market);
     if (demo) for (const auto& s:symbols)
         if (s.market.live_data()) throw std::invalid_argument("live data cannot submit orders");
     std::mutex journal_lock; // Startup/shutdown only. Journal uses nonblocking exclusive flock.

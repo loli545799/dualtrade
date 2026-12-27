@@ -1,4 +1,5 @@
 #include "strategy_engine.hpp"
+#include "shadow_port.hpp"
 #include "count_allocations.hpp"
 #include "paper_port.hpp"
 #include "dualtrade/runner.hpp"

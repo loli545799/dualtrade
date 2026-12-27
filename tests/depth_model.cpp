@@ -1,4 +1,5 @@
 #include "dualtrade/depth.hpp"
+#include "strategy_registry.hpp"
 #include "dispatch_strategy.hpp"
 #include <algorithm>
 #include <array>

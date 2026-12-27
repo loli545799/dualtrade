@@ -9,7 +9,12 @@
 #include <string_view>
 
 namespace dt {
+// Venue values identify the existing CLI registrations and on-disk recordings.
+// Keep them stable. Economic identity is independent of the feed connection.
 enum class Venue : unsigned { binance_spot, binance_um, okx_spot, okx_swap };
+enum class ExchangeId { custom, binance, okx };
+enum class ProductType { spot, linear_perpetual };
+enum class OrderSupport { post_only, limit_ioc_fok };
 extern const std::span<const Venue> venues;
 std::string_view name(Venue v);
 constexpr bool okx(Venue v) { return v == Venue::okx_spot || v == Venue::okx_swap; }
@@ -26,6 +31,12 @@ struct ExchangeTraits {
     std::string_view demo_header{}, demo_value{};
     bool separate_positions{};
     PublicEndpoints live{};
+    ExchangeId exchange{ExchangeId::custom};
+    OrderSupport orders{OrderSupport::post_only};
+    std::string_view quote_currency{"USDT"};
+    constexpr ProductType product() const noexcept {
+        return perpetual ? ProductType::linear_perpetual : ProductType::spot;
+    }
 };
 struct ExchangeOps;
 template<class...> struct ExchangeRegistry;
@@ -51,9 +62,18 @@ public:
     explicit Market(Venue venue, std::string base = "BTC");
     const ExchangeOps& adapter() const noexcept { return *exchange_; }
     const ExchangeTraits& traits() const noexcept;
+    ExchangeId exchange() const noexcept { return traits().exchange; }
+    ProductType product() const noexcept { return traits().product(); }
+    bool perpetual() const noexcept { return product()==ProductType::linear_perpetual; }
+    std::string_view quote_currency() const noexcept { return traits().quote_currency; }
+    bool supports_limit_orders() const noexcept;
+    bool supports_trading() const noexcept;
     const InstrumentKey& key() const noexcept { return key_; }
     Market public_feed() const;
     bool live_data() const noexcept { return key_.live_data; }
+    // For grouping instruments only. Order validation must use the exact
+    // registered source and environment below, even across identical symbols.
+    bool same_security(const Market& other) const noexcept;
     bool same_instrument(const Market& other) const noexcept {
         return key_==other.key_ && symbol==other.symbol;
     }

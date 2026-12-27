@@ -25,6 +25,18 @@ Market::Market(const ExchangeOps& ops, std::string asset)
     require(!symbol.empty(), "empty venue symbol");
 }
 const ExchangeTraits& Market::traits() const noexcept { return exchange_->traits; }
+bool Market::supports_limit_orders() const noexcept {
+    return traits().orders==OrderSupport::limit_ioc_fok;
+}
+bool Market::supports_trading() const noexcept {
+    return !live_data() && exchange_->sign && exchange_->report && exchange_->account && exchange_->snapshot;
+}
+bool Market::same_security(const Market& other) const noexcept {
+    if (exchange()==ExchangeId::custom || other.exchange()==ExchangeId::custom)
+        return exchange_==other.exchange_ && base==other.base;
+    return exchange()==other.exchange() && product()==other.product() &&
+           quote_currency()==other.quote_currency() && base==other.base;
+}
 Market Market::public_feed() const {
     const auto& endpoints=traits().live;
     require(!endpoints.rest.empty() && !endpoints.ws.empty() && !endpoints.port.empty(),

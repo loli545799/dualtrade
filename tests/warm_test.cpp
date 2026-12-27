@@ -1,4 +1,6 @@
 #include "warm_path.hpp"
+#include "strategy_registry.hpp"
+#include "shadow_port.hpp"
 #include "signal_warmup.hpp"
 #include "strategy_engine.hpp"
 #include "shadow.hpp"

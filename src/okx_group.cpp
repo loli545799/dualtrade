@@ -50,7 +50,7 @@ WsWriteQueue& Channel::queue() {
 }
 Group::Group(Context& c,const Market& m):ctx(c),host(m.ws_host()),port(m.ws_port()),
     authority(port=="443"?host:host+":"+port),public_only(m.live_data()) {
-    if (!okx(m)) throw std::invalid_argument("OKX market required");
+    require_okx_session(m);
 }
 Channel& Group::add(std::string path,std::string sub,Frame handler,const Keys* login) {
     if (public_only && (login || (path!="/ws/v5/public" && path!="/ws/v5/business")))

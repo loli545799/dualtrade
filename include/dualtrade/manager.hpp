@@ -5,12 +5,6 @@
 #include <deque>
 
 namespace dt {
-struct ManagedOrder {
-    Order order;
-    Report report;
-    std::int64_t update_ms{};
-};
-
 // Per-market, single writer. Merge cumulative fills from REST, WS and simulation.
 class OrderManager {
     struct Node {

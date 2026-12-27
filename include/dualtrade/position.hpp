@@ -1,5 +1,7 @@
 #pragma once
-#include "orders.hpp"
+#include <dualtrade/trading/order_state.hpp>
+#include "trading/account.hpp"
+#include "core/errors.hpp"
 #include <algorithm>
 
 namespace dt {

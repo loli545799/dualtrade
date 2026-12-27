@@ -84,13 +84,15 @@ struct ExchangeRegistry {
     static_assert(sizeof...(Adapters)>0 && (MarketDataAdapter<Adapters> && ...));
     static_assert(((TradingAdapter<Adapters> == AccountAdapter<Adapters>) && ...),
                   "private registrations require both trading and account operations");
+    static_assert(((!ExchangeAdapter<Adapters> || !Adapters::traits.key_prefix.empty()) && ...),
+                  "private registrations require a credential prefix");
     static constexpr std::array ids{Adapters::traits.id...};
     static constexpr std::array entries{&exchange_ops<Adapters>...};
     static_assert([] {
         for (std::size_t i=0; i<entries.size(); ++i) {
             const auto& t=entries[i]->traits;
             if (t.name.empty() || t.name=="all" || t.rest_host.empty() || t.ws_host.empty() ||
-                (entries[i]->sign && t.key_prefix.empty()) || t.content_type.empty() || t.quote_currency.empty() ||
+                t.content_type.empty() || t.quote_currency.empty() ||
                 t.demo_header.empty()!=t.demo_value.empty() ||
                 (t.separate_positions && !t.perpetual)) return false;
             for (std::size_t j=0; j<i; ++j)

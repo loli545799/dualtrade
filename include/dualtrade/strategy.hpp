@@ -1,5 +1,6 @@
 #pragma once
-#include "depth.hpp"
+#include "market/book.hpp"
+#include <dualtrade/execution.hpp>
 #include "position.hpp"
 #include <concepts>
 #include <type_traits>

@@ -44,4 +44,10 @@ inline bool matches(const json::value& root,const Market& m,std::string_view cha
     auto arg=field(root,"arg");
     return arg && text(*arg,"instId")==m.symbol && text(*arg,"channel")==channel;
 }
+// On OKX book feeds the envelope is mandatory and the row may repeat the ID.
+// A present, non-string ID is malformed too. Never relabel it with the envelope.
+inline bool matches_optional_instrument(const json::value& row,const Market& m) noexcept {
+    auto id=field(row,"instId");
+    return !id || text(id)==m.symbol;
+}
 }

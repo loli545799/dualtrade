@@ -96,11 +96,52 @@ WireStatus compare_quote(const Market& m,std::string_view s) {
     return observed;
 }
 
+// Use the original quote as the oracle even when both decoders share a
+// fallback. A repeated instrument ID must not change the decoded prices.
+void check_quote_identity(const Sample& sample) {
+    const auto& m=sample.market;
+    const auto expected=parse_frame(m,sample.frame);
+    CHECK(expected && expected->source==m.key());
+    auto same=[&](const Quote& q) {
+        CHECK(q.source==m.key() && q.sequence==expected->sequence && q.exchange_ms==expected->exchange_ms);
+        CHECK(q.bid==expected->bid && q.ask==expected->ask);
+        CHECK(q.bid_size==expected->bid_size && q.ask_size==expected->ask_size);
+    };
+    Quote q;
+    CHECK(try_quote(m,sample.frame,q)==WireStatus::ok);
+    same(q);
+    auto root=json::parse(sample.frame);
+    auto& row=root.at("data").as_array().at(0).as_object();
+    row["instId"]=m.symbol;
+    const auto valid=json::serialize(root);
+    CHECK(try_quote(m,valid,q)==WireStatus::ok);
+    same(q);
+    auto decoded=parse_frame(m,valid);
+    CHECK(decoded);
+    same(*decoded);
+
+    auto reject=[&] {
+        const auto frame=json::serialize(root);
+        CHECK(try_quote(m,frame,q)==WireStatus::malformed);
+        same(q);
+        try { (void)parse_frame(m,frame); } catch (const std::exception&) { return; }
+        throw std::runtime_error("invalid BBO accepted");
+    };
+    row["instId"]=m.symbol+"X";
+    reject();
+    row["instId"]=nullptr;
+    reject();
+    row["instId"]=m.symbol;
+    row["ts"]="0";
+    reject();
+}
+
 void quotes(const std::vector<Sample>& samples) {
     auto& market=samples.front().market;
     auto start=scan::quote_fallbacks;
     for (auto& sample:samples) CHECK(compare_quote(sample.market,sample.frame)==WireStatus::ok);
     CHECK(start==scan::quote_fallbacks);
+    for (const auto& sample:samples) check_quote_identity(sample);
     CHECK(compare_quote(market,"pong")==WireStatus::control);
     CHECK(compare_quote(market,R"({"event":"subscribe"})")==WireStatus::control);
     CHECK(compare_quote(market,R"({"event":"notice"})")==WireStatus::control);

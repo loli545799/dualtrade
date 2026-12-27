@@ -52,6 +52,33 @@ void standard_updates() {
     CHECK(book.try_apply("pong")==BookEvent::malformed);
 }
 
+void quote_identity() {
+    for (const auto venue : {Venue::okx_spot, Venue::okx_swap}) {
+        const Market m(venue);
+        const auto make_frame=[&](std::string_view extra, std::string_view ts) {
+            return R"({"arg":{"channel":"bbo-tbt","instId":")"+m.symbol+
+                   R"("},"data":[{)"+std::string(extra)+
+                   R"("asks":[["11","1","0","1"]],"bids":[["10","1","0","1"]],"ts":")"+
+                   std::string(ts)+R"(","seqId":7}]})";
+        };
+        Quote q;
+        for (const auto& good : {make_frame("","5"),make_frame("\"instId\":\""+m.symbol+"\",","5")}) {
+            CHECK(try_quote(m,good,q)==WireStatus::ok && q.source==m.key());
+            auto parsed=parse_frame(m,good);
+            CHECK(parsed && parsed->bid==q.bid && parsed->exchange_ms==5 && parsed->source==m.key());
+        }
+        for (const auto& bad : {make_frame(R"("instId":"ETH-USDT",)","5"),
+                               make_frame(R"("instId":null,)","5"),make_frame("","0"),make_frame("","-1")}) {
+            q.sequence=99;
+            CHECK(try_quote(m,bad,q)==WireStatus::malformed);
+            CHECK(q.source==m.key() && q.exchange_ms==5 && q.sequence==99);
+            bool rejected=false;
+            try { (void)parse_frame(m,bad); } catch (const std::exception&) { rejected=true; }
+            CHECK(rejected);
+        }
+    }
+}
+
 void wire_identity() {
     const Market m(Venue::okx_spot);
     DepthBook book(m);
@@ -79,6 +106,7 @@ void wire_identity() {
 
 int main() try {
     standard_updates();
+    quote_identity();
     wire_identity();
 } catch (const std::exception& e) {
     std::cerr<<e.what()<<'\n';

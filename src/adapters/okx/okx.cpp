@@ -78,12 +78,14 @@ std::optional<Quote> OkxProtocol::frame(const Market& m, std::string_view frame)
     auto& arg = root.at("arg");
     require(str(arg, "instId") == m.symbol && str(arg, "channel") == "bbo-tbt", "wrong OKX stream");
     const auto& row = only_row(root);
+    require(wire::matches_optional_instrument(row,m), "wrong OKX quote instrument");
     const auto& b = row.at("bids").as_array().at(0).as_array();
     const auto& a = row.at("asks").as_array().at(0).as_array();
     q = {decimal(b.at(0).as_string()), decimal(a.at(0).as_string()),
          decimal(b.at(1).as_string()), decimal(a.at(1).as_string()),
          row.at("seqId").to_number<std::uint64_t>()};
-    q.exchange_ms = integer(row.at("ts"));
+    require(wire::integer(wire::field(row,"ts"),q.exchange_ms) && q.exchange_ms>0,
+            "invalid OKX quote timestamp");
     return q;
 }
 

@@ -65,8 +65,7 @@ WireStatus scan::dom_book(const Market& m,std::string_view frame,BookPacket& res
         !wire::integer(wire::field(*row,"ts"),result.ts) || result.ts<=0 ||
         (result.snapshot ? result.prev!=-1 : result.prev<0)) return WireStatus::malformed;
     // The fast scanner defers rows with an extra instrument field to us.
-    if (auto id=wire::field(*row,"instId"); id && wire::text(id)!=m.symbol)
-        return WireStatus::malformed;
+    if (!wire::matches_optional_instrument(*row,m)) return WireStatus::malformed;
     std::int32_t checksum{};
     result.checksum.reset();
     if (wire::integer(wire::field(*row,"checksum"),checksum)) result.checksum=checksum;

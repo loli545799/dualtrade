@@ -1,42 +1,70 @@
 # 测试设计
 
-CTest 共 77 项，全部离线，无需密钥。除了编译工具链，还要用到 `python3`、`openssl` 命令行和 `strace`。后者用来在沙箱里拦截网络。不同构建的实测范围见[验收记录](PLAN_DAG.md)。
+CTest 管理 77 项离线测试，包含原有 72 项、4 项模块行为测试和 1 项依赖检查。运行环境需要 C++20 工具链、CMake、Bash、Python 3、OpenSSL 命令行工具及支持系统调用注入的 `strace`。构建依赖见[快速开始](../README.md#快速开始)。
 
-这份文档说明测试**怎么设计**：每类测试要证明什么、用什么做对照、怎样保证测试本身不会"假通过"。各项性能数字见[性能说明](PERFORMANCE.md)。
+行情输入来自录制的公开消息和固定种子生成的数据。网络测试使用模拟传输或本机 TLS 回环。回环服务实现测试所需的限流和成交规则，用于观察网关在给定输入下的行为。测试无需交易所密钥。
+
+## 运行
+
+从仓库根目录构建并运行全部用例。CTest 失败时打印对应进程的输出。
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 3
+ctest --test-dir build --output-on-failure -j2
+```
+
+### 按改动选择测试
+
+构建后按需执行以下命令。把 `--output-on-failure` 换成 `-N` 可先查看匹配的用例。要排查单个失败，用 `ctest --test-dir build -R '^order_boundary_offline$' -V` 查看测试命令和完整输出。
+
+```bash
+# 模块接口和头文件依赖
+ctest --test-dir build --output-on-failure -R 'boundary_offline$|^module_boundaries$'
+
+# 行情解析、深度订单簿和双路合并
+ctest --test-dir build --output-on-failure -R '^(decoder|market_boundary|depth_model|twin)_offline$'
+
+# 订单状态、风控、额度和停机处理
+ctest --test-dir build --output-on-failure -R '^(order_boundary|risk_boundary|quota|outbox|close)_offline$'
+
+# 策略、母单、记录与回放
+ctest --test-dir build --output-on-failure -R '^strategy_|^(engine|parent|recording|replay)_offline$'
+
+# 历史问题回归与本机模拟交易所
+ctest --test-dir build --output-on-failure -R '^regression_'
+ctest --test-dir build --output-on-failure -R '^loopback_'
+```
+
+[测试注册表](../tests/targets.cmake)把用例名映射到可执行文件和输入参数。例如，28 个 `regression_*` 用例共用 [regression_test.cpp](../tests/regression/regression_test.cpp)，每个场景单独报告结果。每次修改源码后，先运行 `cmake --build build --parallel 3` 更新测试程序。
 
 ## 设计原则
 
-1. **离线、可重复。** 网络换成假传输或本机回环，时间换成虚拟时钟，随机输入全部固定种子，行情用录下来的实盘帧。线程调度这类真正不确定的东西不进断言，只断言与调度无关的量。
-2. **每个结论都要有独立的对照。** 优化过的实现与一个慢而简单的参照实现逐项比较；协议编码与独立生成的向量逐字节比较；成交审计不用被测网关自己查自己。
-3. **先证明测试能失败。**
-   - 计数器要先做正向对照，确认它能数到东西；
-   - 修 bug 之前先写出能复现它的用例；
-   - 关键分支做变异检查：删掉被测代码，测试必须失败。
-4. **安全测试在沙箱里跑。** 用危险参数运行正式程序的测试，都清空环境变量、在空目录里运行，并用 `strace` 让 `socket()` 直接失败。即使被测代码出了错，也连不上网、读不到凭据。
-5. **性能结论有口径。**
-   - 先比较输出哈希，结果一致才比较时间；
-   - 对照组用同一个二进制交替运行；
-   - 两组各轮的取值范围不重叠，才算改善或变差。
+1. **固定输入。** 回放使用虚拟时钟和固定种子，允许线程以不同顺序运行，比较各品种的订单轨迹。
+2. **独立对照。** 解析器与 Boost.JSON 比较，订单簿与 `std::map` 比较，报文与独立生成的向量逐字节比较。
+3. **验证断言有效。** 分配探针先检测一次已知分配。回归用例固定故障触发条件，关键分支用变异检查验证。
+4. **隔离外部操作。** 正式程序的参数保护测试在清空环境的临时目录中运行，拦截并检查联网尝试。
+5. **先核对结果，再测延迟。** 同版本对照交替执行两个路径。跨版本对照使用相同编译参数，交替执行两个版本的同一策略。
 
 ## 分层
 
-| 层 | 要证明什么 | 怎么测 | 入口 |
+| 模块 | 输入与对照 | 通过条件 | 主要用例 |
 |---|---|---|---|
-| 解析 | 手写的顺序扫描解析器与 Boost.JSON 结果完全一致，异常输入都能识别 | 832 条实盘帧加 24 万个变异，逐字段比较；一帧的每个前缀都必须判为格式错误；800 行通过、801 行拒绝 | `decoder_offline` |
-| 订单簿与双路合并 | 增量簿、合并器和本地撮合在随机输入下与参照实现一致 | 以 `std::map` 实现的簿作参照，跑 1,000 次随机更新；无索引的慢速撮合作参照，固定种子；双路覆盖去重、缺帧、重连 | `depth_model_offline`、`model_offline`、`twin_offline`、`okx_offline` |
-| 订单与风控 | 额度守恒，报文逐字节正确，任何停机路径都不重复下单 | 3 线程 × 5,000 轮随机占用和归还，每轮检查守恒式；WS 与签名 REST 报文逐字节比对；签名对照独立生成的 HMAC 向量；名义金额对照任意精度整数；16 种停机故障注入 | `quota_offline`、`execution_offline`、`offline`、`close_offline`、`outbox_offline`、`ws_offline` |
-| 策略与母单 | 已成交 + 在途 ≤ 母单量，回调不重入，策略结果可回放 | 2,000 个随机 TWAP 和冰山母单；静态检查策略目录不读系统时钟 | `parent_offline`、`engine_offline`、`strategy_offline`、`strategy_clock` |
-| 记录与回放 | 同一段记录回放两次，产生的策略意图逐字节相同 | 比较规范化后的意图；截断 1 字节、编号重复或有丢失的记录都要拒绝 | `recording_offline`、`regression_record_*` |
-| 并发 | 结果与线程数和调度无关 | 12 个品种先用 1 个执行线程跑一遍，再用 3 个执行线程、10 个种子各跑一遍，用 barrier 推进虚拟时钟，订单轨迹必须一致；SPSC 队列在两线程间传 200 万条消息并校验内容 | `runner_offline`、`replay_offline`、`concurrency_offline` |
-| 零分配 | 热路径在稳定后不做堆分配 | 替换全局 `operator new`，只在被测线程的被测区间内计数，并先做正向对照 | `allocations_offline`、`ws_allocations_offline`、`hot_paths_offline` 等 |
-| 安全边界 | 实盘连接只能读公开数据；危险参数在联网前就被拒绝 | 见下文"沙箱里的安全测试" | `live_guards_offline`、`cli_guards`、`cli_demo_conflicts`、`public_ping_guard`、`warm_offline` |
-| 回归 | 审查发现的问题不会再出现 | 28 个场景，对应审查发现的问题，另有少数对照用例 | `regression_*` |
-| 本机压测 | 压测工具本身正确，并且和正式程序隔离 | 模拟交易所规则、双路冒烟、限流、统计、构建图、正式程序拒绝压测参数 | `loopback_*` |
-| 基准兼作测试 | 基准输出正确，计时分段齐全 | 检查样本数、意图数、簿状态和零分配 | `tick_offline`、`strategy_tick`、`burst_offline`、`captured_*_offline` |
+| 行情解析 | [512 条 BBO](../tests/data/bbo.jsonl) 和 [320 条深度消息](../tests/data/books.jsonl)，两类各生成 12 万条变异输入 | 快速解析和 DOM 解析的返回状态一致，有效消息逐字段相同。单侧 800 行通过，801 行拒绝 | `decoder_offline` |
+| 订单簿与撮合 | 对 [参考订单簿](../tests/unit/depth_model.cpp) 和生产实现施加 1,000 次随机更新。撮合使用[无价格索引的模型](../tests/unit/model.cpp)作对照 | 逐档价量、深度变化及撮合结果符合模型 | `depth_model_offline`、`model_offline` |
+| 双路合并 | 两路接收重复、乱序、缺帧和重连消息 | 重复数据只应用一次，前序链断开时触发恢复 | `twin_offline`、`okx_offline` |
+| 订单与风控 | 3 个线程各执行 5,000 轮额度操作，另有 16 种停机故障场景 | 每轮额度守恒。拒绝无效回报，核对停机时的撤单与终态处理 | `quota_offline`、`execution_offline`、`close_offline`、`ws_offline` |
+| 策略与母单 | 生成 2,000 个 TWAP 和冰山母单，注入部分成交和恢复事件 | 已成交量与在途量之和不超过母单量，回调不重入 | `parent_offline`、`engine_offline`、`strategy_offline` |
+| 记录与回放 | 同一份录制回放两遍，再验证截断、重复编号和记录丢失 | 规范化的意图逐字节一致，损坏的输入被拒绝 | `recording_offline`、`regression_record_*` |
+| 并发 | [12 个品种](../tests/integration/runner_test.cpp)先用单线程建立基线，随后用 3 个线程和 10 个种子重放。另用两个线程传递 200 万条队列消息 | 各品种订单轨迹与基线一致，队列消息内容校验通过 | `runner_offline`、`replay_offline`、`concurrency_offline` |
+| 内存分配 | [计数器](../tests/fixtures/count_allocations.hpp)重载全局 `operator new`，按线程和采样段计数 | 正向对照能观察到分配，预热后的被测路径计数为零 | `allocations_offline`、`ws_allocations_offline`、`hot_paths_offline` |
+| 安全边界 | [库层保护](../tests/integration/live_guard_test.cpp)与[命令行参数组合](../tests/cli.sh) | 公开行情连接仅允许只读操作，危险参数在联网前被拒绝 | `live_guards_offline`、`cli_guards`、`cli_demo_conflicts` |
+| 本机压测 | [回环测试](../stress/test.py)检查双路行情、限流、统计、构建图和参数 | 模拟交易所核对订单与撤单，正式程序拒绝压测选项 | `loopback_*` |
+| 性能基准 | 用固定报价或采集的深度样本驱动基准程序 | CTest 核对样本数、意图、簿状态或分配次数。分位数门槛由独立脚本判定 | `tick_offline`、`strategy_tick`、`burst_offline`、`captured_*_offline` |
 
 ### 模块边界
 
-四个行为测试和一个依赖测试与原有 72 项一起运行。可用 `ctest --test-dir build -R 'boundary_offline|module_boundaries' --output-on-failure` 单独检查。
+[依赖检查](../tests/integration/layers.py)调用配置 CMake 时选定的编译器，用 `-MM` 展开公共头和策略引擎的直接及间接依赖。脚本把路径解析到实际文件，再按模块检查禁止引入的目录和头文件。
 
 | 测试 | 要拦住的错误 |
 |---|---|
@@ -46,105 +74,87 @@ CTest 共 77 项，全部离线，无需密钥。除了编译工具链，还要�
 | [runtime_boundary_offline](../tests/integration/runtime_boundary_test.cpp) | 只读注册取得私有权限，品种重复分配，不兼容的会话部分启动 |
 | [module_boundaries](../tests/integration/layers.py) | 通过间接包含引入具体交易所、网络或示例策略，订单簿依赖订单管理 |
 
-## 几处关键设计
+## 关键用例
 
 ### 差分与参照实现
 
-优化过的代码最容易在边界上出错，所以每个快路径都配一个慢而明显正确的参照：
-- **解析器：** 对照 Boost.JSON 的 DOM 解析。变异分 8 类：位翻转、截断、字段重排、空白、21 种十进制边界、16 种序号、随机字节、未知字段或尾随字节。快路径遇到转义、未知字段或指数时，必须恰好回退一次。
-- **订单簿：** 对照 `std::map`。增量计算的失衡特征，也要等于每次重新求和的结果。
-- **撮合：** 对照不带价格索引的慢速模型，买卖两侧都测。
-- **签名和金额：** 签名对照 Python 独立生成的 HMAC 向量，名义金额对照 `boost::multiprecision` 的任意精度结果。
+- [行情解析](../tests/integration/decoder_test.cpp)使用 Boost.JSON 的 DOM 结果作对照。变异包括位翻转、截断、字段重排、空白变化、十进制边界、序号边界、随机字节和额外字段。针对转义、未知字段和指数写法的用例还会检查回退次数。
+- [订单簿](../tests/unit/depth_model.cpp)使用种子 `2048` 生成更新，逐档核对买卖盘。增量计算的失衡特征还要与每次重新求和的结果一致。
+- [订单报文](../tests/unit/unit.cpp)按字节比对。签名使用独立生成的 HMAC 向量，名义金额使用 `boost::multiprecision` 计算参考值。
 
-### 让测试先能失败
+### OKX 报价校验
 
-一个从来不会失败的测试，什么也证明不了。所以：
-- **分配计数器带正向对照。** `allocations_offline` 先跑一遍不预留容量的版本，计数器必须数到分配，然后再断言预留版本为零；`ws_allocations_offline` 先 `new` 一次，确认计数为 1。
-- **回归用例先红后绿。** 审查发现的问题，多数先写成测试，确认在修复前失败，再修代码。少数是对照用例，修复前后都应通过。
-- **变异检查。** 例如自成交测试：在临时副本里删掉 `src/simulation/matching.cpp` 中的 `self ||`，测试必须以失败退出；原代码则必须通过。
-- **测试不能被环境"帮忙"。** `cli_guards` 的夹具程序 `cli_guard` 编译时打开 `DT_GUARD_FIXTURES`，读环境变量的函数永远返回空，参数从标准输入读入。这样测的是参数检查本身，而不是测试机上恰好没有凭据。
+[行情边界测试](../tests/unit/market_boundary_test.cpp)分别构造现货和永续的 `bbo-tbt` 报价。外层订阅为 BTC 时，数据行指定 ETH、传入空值或使用非正时间戳均应拒绝。数据行省略品种或重复正确品种均可接受。
+
+[解码测试](../tests/integration/decoder_test.cpp)还对 512 条采集的永续报价逐条验证两个入口。原始消息和补入正确 `instId` 的消息共 1,024 条，要求价格、数量、序号、时间戳和来源保持一致。另生成 1,536 条异常输入，分别使用错误品种、空品种和零时间戳。`try_quote` 必须返回 `malformed` 且不覆盖上次报价，`parse_frame` 必须抛出异常。这些用例独立于 24 万条随机变异输入。
+
+以下命令同时检查行情、订单、私有回报、断线恢复、停机和只读保护。
+
+```bash
+ctest --test-dir build --output-on-failure -R '^(market_boundary|decoder|order_boundary|okx|ws|runner|close|live_guards)_offline$'
+```
+
+### 订单回报的顺序
+
+[订单状态测试](../tests/unit/order_boundary_test.cpp)模拟一笔数量为 2 的订单。它先记录部分成交，再插入两条时间更晚、与已有订单信息冲突的回报，检查后续有效撤单能否正常处理。
+
+| 输入 | 预期结果 |
+|---|---|
+| 时刻 10，成交 1，订单号为 `order-1` | 进入部分成交状态，记住订单号和手续费 |
+| 时刻 11，重复收到同一笔成交 | 更新时间推进到 11，不重复发送成交事件 |
+| 时刻 40，订单号冲突。时刻 41，手续费币种冲突 | 两次都拒绝，更新时间仍为 11 |
+| 时刻 12，有效撤单 | 接受撤单，保留已成交数量、均价和手续费 |
+| 时刻 13，收到全部成交回报 | 保持已撤销终态，更新时间仍为 12 |
+
+### 校验测试本身
+
+- **分配计数。** `allocations_offline` 先运行未预留容量的路径，确认计数器能观察到堆分配，再断言预留容量后的计数为零。`ws_allocations_offline` 先执行一次 `new` 并检查计数为 1。
+- **回归与变异。** 先用固定输入复现问题，再检查修复。以自成交检查为例，在临时副本中删掉 [撮合实现](../src/simulation/matching.cpp) 的 `self ||` 条件后，`regression_self_cross` 必须失败，原实现必须通过。
 
 ### 沙箱里的安全测试
 
-安全相关的断言分三层：
-1. **库层（`live_guards_offline`）：** 对实盘市场，下面这些操作都必须被拒绝：
-   - 构造网关、签名；
-   - 访问私有路径、POST、带正文或额外头部的 GET；
-   - 用实盘报价校验模拟单；
-   - 在公开连接上登录。
+1. [库层测试](../tests/integration/live_guard_test.cpp)验证公开行情连接的主机和端口限制。构造交易网关、签名、登录、访问私有路径、发送 POST、构造带正文或额外头部的 GET、用实盘报价校验模拟单均应被拒绝。
+2. [参数测试](../tests/cli.sh)用 `DT_GUARD_FIXTURES` 编译 `cli_guard`，从标准输入读取参数，屏蔽环境凭据。每组非法参数必须产生指定报错。
+3. `cli_demo_conflicts` 和 `loopback_guards` 在空目录、空环境中启动正式程序。`strace` 注入 `socket()` 失败，并检查跟踪记录中没有 `socket(`、`connect(` 或 `.env`。程序还须输出预期报错，退出后目录仍为空。缺少 `strace` 时直接判失败。
 
-   主机和端口固定。
-2. **参数层（`cli_guards`）：** 七十余组非法或危险的参数组合，每组都要求出现指定的报错。
-3. **正式程序（`cli_demo_conflicts`、`loopback_guards`）：**
-   - 在清空的环境和空临时目录里运行正式二进制，`strace` 让 `socket()` 返回失败；
-   - 输出必须完全等于预期的报错；
-   - 系统调用记录里不能出现 `socket(`、`connect(` 或 `.env`；
-   - 结束后目录仍然为空；
-   - 没有 `strace` 时测试直接失败，不会在没有拦截的情况下运行。
-
-`warm_offline` 用链接器的 `--wrap=RAND_bytes` 统计订单号的生成次数，证明保温不会消耗订单号。它还证明保温不会写日志、不会改动 OMS 和风控。
+[warm_offline](../tests/integration/warm_test.cpp) 用链接器的 `--wrap=RAND_bytes` 统计订单号生成次数，检查保温期间的订单号、日志、OMS 和风控状态。
 
 ### 确定性与回放
 
-- **策略不能读时钟。** 策略只能通过 `Context` 拿事件时间；`strategy_clock` 检查 `strategies/` 里没有 `Clock::now` 或 `now_ms(`。
-- **记录器满了就丢，不阻塞交易线程。** 回放遇到有丢失的记录直接拒绝，不会在不完整的数据上得出"一致"的结论。
-- **回放逐事件恢复上下文和回报，再比较意图。** 被比较的是规范化后的意图字节，不是日志文本。
+策略从 `Context` 读取事件时间。`strategy_clock` 扫描 `strategies/` 中的 `Clock::now` 和 `now_ms(` 调用。记录队列满时，写入端丢弃记录并计数，交易线程继续执行。回放端拒绝存在丢失标记的录制，逐事件恢复有效录制的上下文和回报，再按字节比较规范化的策略意图。
 
 ### Sanitizer
 
-- **ASan/UBSan：** Debug 构建跑全部 CTest，打开泄漏检测，UBSan 出错即停。
-- **TSan** 用 RelWithDebInfo 构建。[`scripts/check_tsan.py`](../scripts/check_tsan.py) 在 gdb 下运行 17 个目标，包含跨市场线程分片测试。回放、命令行和压测另有 CTest 用例。
-  - 这台机器上 TSan 偶尔在启动阶段因地址映射冲突失败，所以脚本只对两种已诊断的启动故障重试：报出映射冲突，或者在 TSan 初始化阶段段错误（gdb 回溯同时含 `internal_mmap`、`InitializeAllocator`、`_dl_init`）。
-  - 输出里出现任何 `WARNING: ThreadSanitizer`，或者出现任何其他失败，都直接判失败。
-- TSan 通过只说明测到的交错里没有竞争，所以设计上尽量减少共享：单写者、SPSC 队列、辅助线程只拿快照。
+- **ASan/UBSan** 在 Debug 构建上运行完整 CTest，开启泄漏检测，遇到未定义行为即停。由 `strace` 跟踪的子进程单独关闭泄漏检测。
+- **TSan** 用 RelWithDebInfo 构建。[并发专项脚本](../scripts/check_tsan.py)运行 17 个目标，包含跨市场线程分片测试。脚本仅重试已识别的启动期地址映射冲突，或 gdb 回溯同时含有 `internal_mmap`、`InitializeAllocator` 和 `_dl_init` 的初始化段错误。出现 `WARNING: ThreadSanitizer` 或其他失败立即终止。结论限于本轮实际执行的线程交错。
 
 ### 性能测试的口径
 
-- **先比结果，再比时间。** 离线基准对输出做哈希：
-  - BBO 路径哈希每笔订单的价格、方向和数量；
-  - 深度路径哈希两侧前五档；
-  - 特征路径哈希买卖两侧的特征值。
+[离线脚本](../scripts/strategy_offline.py)在 CPU 3 上交替运行五轮。先核对订单价格、方向和数量的哈希及被测线程的零分配计数。再对 t0→t2 的 P50 和 P99 分别取五轮中位数，任一值超过对应基线的 105% 即失败。延迟门槛单独执行，采样期间暂停编译和其他基准。
 
-  [`scripts/strategy_offline.py`](../scripts/strategy_offline.py) 固定在 CPU 3 上交替运行五轮，要求哈希一致、零分配。t0→t2 的 P50、P99 各取五轮中位数，候选值均不得超过对照值的 105%。默认比较同一程序的 `sample_order` 和策略路径。加 `--baseline-build` 后只比较两个不同构建的 `tick_bench --strategy`，用于代码变更前后对照。两个构建须使用同一编译器和 Release 选项。
-- **同一个二进制交替运行。** [`scripts/strategy_live.sh`](../scripts/strategy_live.sh) 在每个 600 s 窗口之前重新校验二进制的 SHA-256，三种配置轮流运行三轮，避免把不同时段的行情差异当成优化效果。
-- **判读规则：** 两组各轮的取值范围不重叠，才写"改善"或"变差"；端点相接也算无显著差异。
-- **测量纪律：**
-  - 测量期间不构建、不跑统计、不改文件；
-  - 每次运行记录提交号、工作树是否干净、二进制哈希和各 CPU 的计数，用来证明测量的 CPU 上没有其他负载；
-  - 第一次本机压测在测量期间同时运行了统计脚本，高倍速的尾部数据因此作废，重新测量。
+| 对照方式 | 脚本参数 | 比较对象 |
+|---|---|---|
+| 同一构建 | `--build build` | 同一程序的 `sample_order` 与策略路径 |
+| 跨版本 | `--baseline-build build-old --build build` | 两个不同的 Release 构建均执行 `tick_bench --strategy`，使用同一编译器和编译选项 |
+
+[公开行情测量](../scripts/strategy_live.sh)独立于 CTest。每个 600 秒窗口开始前核对二进制哈希，三种配置交替运行三轮。两组各轮取值范围重叠或端点相接时，报告观测值，不判断优劣。
 
 ### 本机压测
 
-压测要放宽限额，所以先保证放宽的部分进不了正式程序：
-- **隔离：** 压测客户端用另一组同名头文件重新编译核心代码。两组头文件各定义标记宏，压测目标里任何一个翻译单元引入正式头文件、或者正式目标引入压测头文件，都会编译失败。正式程序的 `main.cpp` 用 `static_assert` 逐项断言限额等于生产值。
-- **构建图检查（`loopback_graph`）：** 读取 `compile_commands.json`，确认正式目标的编译命令都不含压测头文件目录；再用 `nm` 确认正式二进制里没有压测符号。
-- **连接限制：** 压测客户端只接受字面量 `127.0.0.1`，只信任本次运行生成的自签证书；换一张证书，连接必须失败。
-- **模拟交易所自查：** 每次压测运行，下面任何一条违反都判失败（规则本身由 `loopback_rules` 测试）：
-  - 每个 `clOrdId` 只能下单一次；
-  - 每个连接代次内每笔订单只能撤一次；
-  - 批量消息不超过 20 笔；
-  - 除专门的超限检查外，不触发产品级（50011）和子账户级（50061）限流。
-- **压测发现真问题的例子：**
-  - 压测客户端原先的令牌桶比正式程序多等 10 ms，这个差异恰好掩盖了问题。
-  - 改用正式程序的桶、按真实限流满速下单后，令牌在发送 2 秒后归还，而模拟交易所按到达时刻计数。前后两笔的传输时间稍有不同，就会有第 61 笔落进同一个 2 秒窗口：被拒时，窗口里最早的一笔离移出只差 53–178 µs。三轮都收到了 50011。
-  - 正式程序因此改为发送后多等 10 ms 再归还令牌，三轮各 20 s 的复测都没有触发限流。`outbox_offline` 用 2,010 ms 的边界检查固定这一行为。
-  - 教训：压测配置与正式程序哪怕只差一个常数，也可能让压测测不到问题。现在压测版的令牌补充周期直接引用正式程序的常量；放大令牌数只用于测网关自身的吞吐，结果单独标注。
+[本机模拟交易所](../stress/mock_exchange.cpp)通过 TLS 和 WebSocket 与独立的压测客户端通信。客户端只连接 `127.0.0.1`，只信任当次生成的自签证书。换用其他证书必须连接失败。
 
-## 运行
+- **构建隔离。** [回环构建](../stress/CMakeLists.txt)使用独立的连接和额度头文件重新编译核心代码。编译期标记阻止混用两套头文件。`loopback_graph` 读取 `compile_commands.json` 核对头文件目录，再用 `nm` 检查正式二进制中的符号。
+- **订单校验。** 每个 `clOrdId` 只能下单一次，每次连接期间每笔订单只能撤一次。批量消息最多 20 笔。常规场景检查产品级和子账户级限流，专门的超限用例检查拒绝行为。
+- **限流复现。** 模拟交易所按到达时刻计数。令牌恰好在发送 2 秒后归还时，传输延迟波动可能让第 61 笔请求进入同一窗口，触发 50011。正式程序将归还时间延后 10 ms，压测版沿用相同周期，`outbox_offline` 检查 2,010 ms 的边界。
 
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel 3
-ctest --test-dir build --output-on-failure            # 77 项，需要 strace
-ctest --test-dir build -R '^regression_'              # 只跑回归场景
-ctest --test-dir build -R '^loopback_'                # 只跑本机压测相关
+## 复核验收结果
+
+[2026-12-27 验收记录](PLAN_DAG.md#2026-12-27-验收记录)分别列出 Release、ASan/UBSan、TSan 和备用解码构建的结果。[内存与并发检查命令](PERFORMANCE.md#离线并发与内存检查)使用独立目录，`scripts/check_tsan.py` 接受 TSan 构建目录作为参数。
+
+执行 `ctest --test-dir build -R '^recording_offline$' -V` 可查看[回放测试](../tests/integration/record_test.cpp)的完整输出。以下是本次验收中 `imbalance` 策略对合成录制的回放摘要。
+
+```text
+REPLAY strategy=imbalance events=104 intents=100 hash=3351006446026216079 mismatches=0
 ```
 
-Sanitizer 的构建和运行命令见[性能说明](PERFORMANCE.md#离线并发与内存检查)。`scripts/check_tsan.py` 默认读取 `build-tsan`，也可以传入其他构建目录。
-
-## 测不到什么
-
-- **离线测试没有真实网络。** 真实的断线时机、真实错误码和真实延迟分布，只能在模拟盘和实盘公开行情上看。
-- **模拟交易所不是交易所。** 它只实现了已经核实的限流规则，成交模型也很简单，测的是网关自身。
-- **TSan 和变异检查都不是证明。** 它们只覆盖测到的交错和做过变异的分支。
-- **所有交易只在模拟盘和测试网上做过。** 实盘只读公开行情。
+这里的 `events` 是回放事件数，`intents` 是策略生成的交易意图数。该样本的 100 条意图均与录制内容匹配。订单价格、方向和数量的性能基准哈希另见[跨版本对照](PLAN_DAG.md#离线行情到决策延迟)。

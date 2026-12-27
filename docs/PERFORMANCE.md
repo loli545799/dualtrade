@@ -1,5 +1,51 @@
 # 性能与复现
 
+## v0.2 离线验收
+
+2026-12-27，基线 `41d9eff` 和候选版 `44067a3` 均运行 `tick_bench --strategy`。固定 CPU 3，交替运行五轮。每次预热 1,024 帧，采样 100,000 帧相同的 BTC-USDT 报价。下表列出从解码开始到决策和本地检查完成的延迟，单位为纳秒，各列取五轮中位数。
+
+| 构建 | P50 | P99 | P99.9 | 采样段分配次数 |
+|---|---:|---:|---:|---:|
+| 基线 | 290 | 300 | 400 | 0 |
+| 候选版 | 290 | 300 | 410 | 0 |
+
+两版的订单输出哈希一致。P50 和 P99 均通过 5% 退化门槛。P99.9 的五轮范围分别为 390–450 ns 和 400–420 ns。详见[逐轮数据](PLAN_DAG.md#离线行情到决策延迟)和[复现命令](PLAN_DAG.md#如何复核)。
+
+### OKX 报价校验复测
+
+2026-12-27 补充品种和时间戳检查后，沿用上述固定输入、CPU 和五轮交替采样方法。分别以重构前版本和报价修复前版本为对照。每格为中位数及五轮范围，单位为 ns。
+
+| 对照组 | 路径 | P50 | P99 | P99.9 |
+|---|---|---:|---:|---:|
+| 重构前 | 基线 | 290 [290–290] | 300 [300–340] | 400 [400–420] |
+| 重构前 | 修复后 | 290 [290–290] | 310 [310–320] | 410 [390–430] |
+| 报价修复前 | 原路径 | 290 [290–300] | 300 [300–300] | 400 [390–410] |
+| 报价修复前 | 修复后 | 290 [290–290] | 310 [300–310] | 410 [390–450] |
+
+两组 P50 中位数均持平，P99 均增加 10 ns（3.33%），通过 5% 退化门槛。20 次采样的分配计数均为 0，订单哈希均为 `17792538138668988131`。该基准计时范围为固定有效报价的解码、决策和本地检查。异常报文的拒绝行为由[报价校验用例](TESTING.md#okx-报价校验)单独验证。
+
+## OKX 公开行情短测
+
+2026-12-27，使用报价校验修复后的 Release 程序，依次测试 BTC-USDT 永续和现货。每个市场使用一个未绑核的执行线程，`bbo-tbt` 和 `books` 各两路连接。四路均收到行情后开始 12 秒采样。影子模式仅在本地决策和编码，两次运行的 `submitted` 均为 0。
+
+| 市场 | 频道 | 双路合计接收 | 去重后处理 | 处理 P50 / P99（µs） | 两路到达差 P99（ms） |
+|---|---|---:|---:|---:|---:|
+| BTC-USDT | BBO | 86 | 43 | 7.776 / 19.712 | 5.534 |
+| BTC-USDT | 400 档深度 | 176 | 88 | 7.680 / 34.560 | 6.046 |
+| BTC-USDT-SWAP | BBO | 520 | 260 | 4.672 / 18.944 | 2.553 |
+| BTC-USDT-SWAP | 400 档深度 | 240 | 120 | 10.176 / 22.272 | 101.849 |
+
+BBO 计时从读完消息到决策完成，深度计时从读完消息到增量应用完成。两路到达差按同一序号的两次到达时间计算。永续深度的到达差 P50 为 0.986 ms，P99 为 101.849 ms，合并器使用先到的数据。本次两组均未报告断档、重连或解析回退。另用 `feed` 检查每个市场的首个快照和两个后续更新，买卖两侧均为 400 档。短窗口用于确认链路和数据处理，尾延迟仅供本次观察。
+
+```bash
+for market in okx-swap okx-spot; do
+  ./build/dualtrade multi "$market" BTC 1 --dual --shadow --seconds 12 --live-data
+  ./build/dualtrade feed "$market" BTC 3 --live-data
+done
+```
+
+## 测量环境
+
 Linux x86_64，AMD EPYC 9R14，4 个逻辑 CPU，GCC 13.3，Boost 1.83，Release。所有表格均为这台机器的测量。时间单位默认为 µs。每次运行先独立计算分位数，再取各次分位数的中位数。n 为累计样本数，最大值取全部有效样本中的最大值。各段分位数不可相加。
 
 BBO 指 OKX `bbo-tbt` 频道推送的最优买价和最优卖价，只有一档。深度指 `books` 频道，首帧为每侧 400 档快照，之后只推送变化的档位。前几节的 `multi` 决策只依据 BBO，本地订单簿每侧保留 400 档。`run` 可使用深度和逐笔，见[策略接入后的测量](#策略接入后的测量)。
@@ -132,17 +178,21 @@ taskset -c 2 ./build/public_ping --live-data
 
 ## 离线并发与内存检查
 
+v0.2 使用两个独立的构建目录。ASan/UBSan 运行 77 项 CTest，TSan 通过脚本运行 17 个并发相关目标。各次历史实验的测试数量按当时的构建记录保留。
+
 ```bash
 cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
   -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie' \
   -DCMAKE_EXE_LINKER_FLAGS=-no-pie
 cmake --build build-asan --parallel 2
 ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-asan --output-on-failure
 cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_FLAGS_RELWITHDEBINFO='-O1 -g1 -DNDEBUG' \
   -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer -fno-pie' \
   -DCMAKE_EXE_LINKER_FLAGS=-no-pie
 cmake --build build-tsan --parallel 2
-python3 scripts/check_tsan.py
+python3 -B scripts/check_tsan.py build-tsan
 ```
 
 ## 策略接入后的测量

@@ -33,7 +33,8 @@ WireStatus scan::dom_quote(const Market& m,std::string_view frame,Quote& out) {
             return (action=="notice" || action=="subscribe") ? WireStatus::control : WireStatus::malformed;
         }
         auto row=wire::single(root);
-        if (!row || !wire::matches(root,m,"bbo-tbt")) return WireStatus::malformed;
+        if (!row || !wire::matches(root,m,"bbo-tbt") || !wire::matches_optional_instrument(*row,m))
+            return WireStatus::malformed;
         auto side=[&](std::string_view key,Fixed& price,Fixed& qty) {
             auto levels=wire::array(*row,key);
             if (!levels || levels->empty()) return false;
